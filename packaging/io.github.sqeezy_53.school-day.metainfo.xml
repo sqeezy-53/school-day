@@ -27,6 +27,12 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-01">
+      <description>
+        <p>Weekly schedules, a backpack checklist for each date, and local synchronization with multiple devices.</p>
+        <p xml:lang="ru">Недельное расписание, рюкзак с отметками на каждый день и синхронизация с несколькими устройствами.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-11-21">
       <description>
         <p>Fixed clipped lesson times and page titles, simplified update messages and theme settings.</p>

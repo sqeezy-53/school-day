@@ -762,7 +762,6 @@ fn render_lessons(
         time.add_css_class("muted");
         time.add_css_class("lesson-time");
         time.set_xalign(0.0);
-        time.set_width_chars(6);
         time.set_visible(prefs.times);
         time.set_valign(gtk::Align::Start);
         time.set_margin_top(2);
