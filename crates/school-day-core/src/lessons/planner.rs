@@ -82,12 +82,25 @@ mod tests {
         assert!(model.data().backpack(date(9)).items.is_empty());
         assert_eq!(bag.items.len(), 1);
         model.mark_packed(date(8), "Форма", true).unwrap();
+        model
+            .store_lesson(
+                Lesson::new("Физкультура", date(8), time(10), time(11), "").unwrap(),
+                None,
+            )
+            .unwrap();
+        model.mark_lesson_packed(date(8), old.id, true).unwrap();
+        assert!(model.mark_lesson_packed(date(9), old.id, true).is_err());
         let bytes = serde_json::to_vec(&*model.data()).unwrap();
         let reopened = Lessons::new(SchoolData::decode(&bytes).unwrap().0);
         reopened.refresh_week(today).unwrap();
         assert!(reopened.on_date(date(15)).is_empty());
         assert_eq!(reopened.on_date(date(8))[0].id, old.id);
-        assert!(reopened.data().backpack(date(8)).items[0].done);
+        let bag = reopened.data().backpack(date(8));
+        assert!(bag.items[0].done);
+        assert!(bag.lessons[0].done);
+        assert!(!bag.lessons[1].done);
+        reopened.mark_lesson_packed(date(8), old.id, false).unwrap();
+        assert!(!reopened.data().backpack(date(8)).lessons[0].done);
         assert!(reopened.data().suppressed(later));
     }
 }
@@ -181,6 +194,12 @@ pub enum Entry {
         #[serde(default = "packed_by_default")]
         done: bool,
     },
+    LessonMark {
+        date: NaiveDate,
+        lesson: RecordId,
+        title: String,
+        done: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -191,6 +210,8 @@ pub struct PackView {
 
 #[derive(Serialize)]
 pub struct PackLesson {
+    pub id: RecordId,
+    pub done: bool,
     pub title: String,
     pub time: NaiveTime,
     pub end: NaiveTime,
@@ -230,6 +251,10 @@ fn occurrence_id(template: RecordId, date: NaiveDate) -> RecordId {
 
 fn mark_id(date: NaiveDate, label: &str) -> RecordId {
     stable_id(&format!("school-day/pack/{date}/{}", label_key(label)))
+}
+
+fn lesson_mark_id(date: NaiveDate, lesson: RecordId) -> RecordId {
+    stable_id(&format!("school-day/pack-lesson/{date}/{lesson}"))
 }
 
 fn validate_label(label: &str, max: usize) -> Result<(), String> {
@@ -327,6 +352,19 @@ impl SchoolData {
                         return Err("Повреждена отметка рюкзака".into());
                     }
                 }
+                Entry::LessonMark {
+                    date,
+                    lesson,
+                    title,
+                    ..
+                } => {
+                    if lesson.is_nil() || *id != lesson_mark_id(*date, *lesson) {
+                        return Err("Повреждена отметка об уроке".into());
+                    }
+                    if title.trim().is_empty() || title.contains('\0') {
+                        return Err("Некорректное название урока".into());
+                    }
+                }
             }
         }
         for day in &mut slots {
@@ -345,6 +383,11 @@ impl SchoolData {
             .iter()
             .filter(|lesson| lesson.date == date)
             .map(|lesson| PackLesson {
+                id: lesson.id,
+                done: matches!(
+                    self.planner.get(&lesson_mark_id(date, lesson.id)),
+                    Some(Entry::LessonMark { done: true, .. })
+                ),
                 title: if lesson.options.replacement.trim().is_empty() {
                     lesson.title.clone()
                 } else {
@@ -576,6 +619,34 @@ impl Lessons {
         }
         next.planner.remove(&id);
         next.populate(today)?;
+        self.replace(next)
+    }
+
+    pub fn mark_lesson_packed(
+        &self,
+        date: NaiveDate,
+        id: RecordId,
+        done: bool,
+    ) -> Result<(), String> {
+        let mut next = self.data().clone();
+        let lesson = next
+            .lessons
+            .iter()
+            .find(|lesson| lesson.id == id && lesson.date == date && !lesson.options.cancelled)
+            .ok_or("Урок недоступен на эту дату")?;
+        next.planner.insert(
+            lesson_mark_id(date, id),
+            Entry::LessonMark {
+                date,
+                lesson: id,
+                title: if lesson.options.replacement.trim().is_empty() {
+                    lesson.title.clone()
+                } else {
+                    lesson.options.replacement.trim().to_owned()
+                },
+                done,
+            },
+        );
         self.replace(next)
     }
 

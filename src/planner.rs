@@ -58,7 +58,10 @@ fn dialog(title: &str, width: i32, height: i32) -> (adw::Dialog, gtk::Box) {
         .child(&content)
         .build();
     let frame = adw::ToolbarView::new();
-    frame.add_top_bar(&adw::HeaderBar::new());
+    let header = adw::HeaderBar::new();
+    header.set_show_end_title_buttons(title != "Рюкзак");
+    header.set_show_start_title_buttons(title != "Рюкзак");
+    frame.add_top_bar(&header);
     frame.set_content(Some(&scroll));
     dialog.set_child(Some(&frame));
     (dialog, content)
@@ -296,6 +299,7 @@ impl Planner {
 
         let bag = self.items.data().backpack(date);
         body.append(&text("Уроки", "settings-title"));
+        let feedback = text("", "muted");
         if bag.lessons.is_empty() {
             body.append(&text("Нет уроков", "muted"));
         }
@@ -305,14 +309,19 @@ impl Planner {
             } else {
                 ""
             };
-            body.append(&text(
-                &format!(
-                    "{}–{}  {}{cancelled}",
-                    lesson.time.format("%H:%M"),
-                    lesson.end.format("%H:%M"),
-                    lesson.title
-                ),
-                "section",
+            let label = format!(
+                "{}–{}  {}{cancelled}",
+                lesson.time.format("%H:%M"),
+                lesson.end.format("%H:%M"),
+                lesson.title
+            );
+            let model = self.items.clone();
+            body.append(&backpack_check(
+                &label,
+                lesson.done && !lesson.cancelled,
+                !lesson.cancelled,
+                &feedback,
+                move |done| model.mark_lesson_packed(date, lesson.id, done),
             ));
         }
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -320,21 +329,16 @@ impl Planner {
         if bag.items.is_empty() {
             body.append(&text("Список пуст", "muted"));
         }
-        let feedback = text("", "muted");
         for item in bag.items {
-            let check = gtk::CheckButton::with_label(&item.label);
-            check.set_active(item.done);
             let model = self.items.clone();
-            let failed = feedback.downgrade();
-            check.connect_toggled(move |check| {
-                if let Err(error) = model.mark_packed(date, &item.label, check.is_active())
-                    && let Some(label) = failed.upgrade()
-                {
-                    label.set_text(&error);
-                    check.set_sensitive(false);
-                }
-            });
-            body.append(&check);
+            let label = item.label.clone();
+            body.append(&backpack_check(
+                &item.label,
+                item.done,
+                true,
+                &feedback,
+                move |done| model.mark_packed(date, &label, done),
+            ));
         }
         body.append(&feedback);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -672,6 +676,33 @@ impl EditContext {
         });
         editor.present(Some(&parent));
     }
+}
+
+fn backpack_check(
+    label: &str,
+    done: bool,
+    enabled: bool,
+    feedback: &gtk::Label,
+    set: impl Fn(bool) -> Result<(), String> + 'static,
+) -> gtk::CheckButton {
+    let check = gtk::CheckButton::new();
+    check.set_child(Some(&text(label, "section")));
+    check.update_property(&[gtk::accessible::Property::Label(label)]);
+    check.set_active(done);
+    check.set_sensitive(enabled);
+    let feedback = feedback.downgrade();
+    check.connect_toggled(move |check| {
+        if check.is_sensitive()
+            && let Err(error) = set(check.is_active())
+        {
+            check.set_sensitive(false);
+            check.set_active(!check.is_active());
+            if let Some(feedback) = feedback.upgrade() {
+                feedback.set_text(&error);
+            }
+        }
+    });
+    check
 }
 
 fn entry(form: &gtk::Box, label: &str, value: &str) -> gtk::Entry {

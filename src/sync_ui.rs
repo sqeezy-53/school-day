@@ -749,14 +749,17 @@ fn describe(value: Option<&serde_json::Value>) -> String {
                     item["label"].as_str().unwrap_or("")
                 )
             }
-            "mark" => format!(
+            "mark" | "lesson_mark" => format!(
                 "{} · {} · {}",
                 if value["done"].as_bool().unwrap_or(true) {
                     "Собрано"
                 } else {
                     "Не собрано"
                 },
-                value["label"].as_str().unwrap_or(""),
+                value["label"]
+                    .as_str()
+                    .or_else(|| value["title"].as_str())
+                    .unwrap_or(""),
                 value["date"].as_str().unwrap_or("")
             ),
             _ => format!("Урок по шаблону · {}", value["date"].as_str().unwrap_or("")),

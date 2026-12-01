@@ -29,6 +29,11 @@ enum Command {
     DeletePlan {
         id: RecordId,
     },
+    MarkLessonPacked {
+        date: NaiveDate,
+        id: RecordId,
+        done: bool,
+    },
     MarkPacked {
         date: NaiveDate,
         label: String,
@@ -96,6 +101,9 @@ fn execute(document: &[u8], command: &[u8]) -> Result<Value, String> {
         Command::RepeatWeek { date } => lessons.repeat_week(date, today)?,
         Command::SavePlan { id, entry } => lessons.save_plan(id, entry, today)?,
         Command::DeletePlan { id } => lessons.delete_plan(id, today)?,
+        Command::MarkLessonPacked { date, id, done } => {
+            lessons.mark_lesson_packed(date, id, done)?
+        }
         Command::MarkPacked { date, label, done } => lessons.mark_packed(date, &label, done)?,
         Command::SaveLesson { mut lesson, id } => {
             if let Some(id) = id {

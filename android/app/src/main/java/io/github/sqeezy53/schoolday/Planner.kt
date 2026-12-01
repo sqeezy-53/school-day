@@ -257,11 +257,20 @@ private fun BackpackDialog(
                             val cancelled = lesson.optBoolean("cancelled")
                             val time = "${lesson.value("time").take(5)}–${lesson.value("end").take(5)}"
                             val title = lesson.value("title")
-                            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text(time, Modifier.padding(end = 9.dp), style = MaterialTheme.typography.labelMedium)
+                            val done = lesson.optBoolean("done") && !cancelled
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 45.dp)
+                                    .semantics { contentDescription = "$title, вещи к уроку" }
+                                    .toggleable(done, enabled = !store.busy && !cancelled, role = Role.Checkbox) {
+                                        store.edit(obj("op" to "mark_lesson_packed", "date" to date,
+                                            "id" to lesson.value("id"), "done" to it))
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = done, onCheckedChange = null, enabled = !cancelled)
+                                Text(time, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium)
                                 Text(title, Modifier.weight(1f),
-                                    textDecoration = if (cancelled) TextDecoration.LineThrough else null)
+                                    textDecoration = if (cancelled || done) TextDecoration.LineThrough else null)
                             }
                         }
                         HorizontalDivider(Modifier.padding(vertical = 8.dp))

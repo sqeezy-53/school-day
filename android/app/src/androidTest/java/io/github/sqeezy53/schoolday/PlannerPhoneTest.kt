@@ -96,13 +96,19 @@ class PlannerPhoneTest {
             click("День")
             until { find("Урок").isNotEmpty() }
             click("Рюкзак")
-            until { find("Что взять").isNotEmpty() && find(title).isNotEmpty() }
+            val lessonCheck = "$title, вещи к уроку"
+            until { find("Что взять").isNotEmpty() && find(lessonCheck).isNotEmpty() }
+            val lessonId = first.value("id")
+            if (!packed(originalDate.toString(), lessonId)) click(lessonCheck)
+            until { packed(originalDate.toString(), lessonId) }
+            snap("backpack")
             click("Следующий день")
             until { find("Форма").isNotEmpty() }
             val tomorrow = LocalDate.now().plusDays(1).toString()
             if (!packed(tomorrow)) click("Форма")
             until { packed(tomorrow) }
-            snap("backpack")
+            assertFalse(packed(tomorrow, lessonId))
+            snap("backpack-next")
             automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             until { find("Урок").isNotEmpty() }
             click("ДЗ")
@@ -126,12 +132,16 @@ class PlannerPhoneTest {
         }
     }
 
-    private fun packed(date: String): Boolean {
+    private fun packed(date: String, lessonId: String? = null): Boolean {
         val planner = document().optJSONObject("planner") ?: return false
         return planner.keys().asSequence().any { key ->
             val entry = planner.getJSONObject(key)
-            entry.value("kind") == "mark" && entry.value("date") == date &&
-                entry.value("label") == "форма" && entry.optBoolean("done", true)
+            val matches = if (lessonId == null) {
+                entry.value("kind") == "mark" && entry.value("label") == "форма"
+            } else {
+                entry.value("kind") == "lesson_mark" && entry.value("lesson") == lessonId
+            }
+            matches && entry.value("date") == date && entry.optBoolean("done", true)
         }
     }
 }

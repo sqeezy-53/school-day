@@ -248,9 +248,10 @@ private fun describe(record: JSONObject?): String {
             return "Рюкзак · ${item.value("label")} · " +
                 item.optJSONObject("scope")?.value("value").orEmpty().ifBlank { "Всегда" }
         }
-        "mark" -> {
+        "mark", "lesson_mark" -> {
             val state = if (record.optBoolean("done", true)) "Собрано" else "Не собрано"
-            return "$state · ${record.value("label")} · ${record.value("date")}"
+            val name = record.value("label").ifBlank { record.value("title") }
+            return "$state · $name · ${record.value("date")}"
         }
         "occurrence" -> return "Урок по шаблону · ${record.value("date")}"
     }

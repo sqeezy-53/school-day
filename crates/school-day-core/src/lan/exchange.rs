@@ -651,8 +651,18 @@ mod tests {
         );
         assert_eq!(tablet.read_schedule().unwrap().planner().len(), 1);
         let date = chrono::Local::now().date_naive().succ_opt().unwrap();
+        let start = chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+        let end = chrono::NaiveTime::from_hms_opt(8, 45, 0).unwrap();
+        document
+            .store_lesson(
+                crate::lessons::Lesson::new("Физика", date, start, end, "").unwrap(),
+                None,
+            )
+            .unwrap();
+        let id = document.on_date(date)[0].id;
         for done in [true, false, true] {
             document.mark_packed(date, "Пенал", done).unwrap();
+            document.mark_lesson_packed(date, id, done).unwrap();
             fs::write(
                 b.join("lessons.json"),
                 serde_json::to_vec(&*document.data()).unwrap(),
@@ -667,16 +677,10 @@ mod tests {
                     Outcome::Synchronized
                 );
             }
-            assert!(
-                tablet
-                    .read_schedule()
-                    .unwrap()
-                    .planner()
-                    .values()
-                    .any(|entry| {
-                        matches!(entry, Entry::Mark { done: packed, .. } if *packed == done)
-                    })
-            );
+            let received = tablet.read_schedule().unwrap().backpack(date);
+            assert_eq!(received.items[0].done, done);
+            assert_eq!(received.lessons[0].id, id);
+            assert_eq!(received.lessons[0].done, done);
         }
         host.revoke_peer(phone.identity.id()).unwrap();
         let reopened = Profile::open(&a).unwrap();
