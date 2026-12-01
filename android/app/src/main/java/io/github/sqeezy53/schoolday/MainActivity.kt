@@ -11,16 +11,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.LocalTime
@@ -39,7 +53,7 @@ class MainActivity : ComponentActivity() {
             val dark = store.dark
             SideEffect {
                 enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.auto(0, 0) { dark },
+                    statusBarStyle = SystemBarStyle.dark(0),
                     navigationBarStyle = SystemBarStyle.auto(0, 0) { dark },
                 )
             }
@@ -52,7 +66,7 @@ class MainActivity : ComponentActivity() {
                     dark -> nightColors
                     else -> dayColors
                 }
-            MaterialTheme(colorScheme = scheme) {
+            MaterialTheme(colorScheme = scheme, typography = paperTypography) {
                 if (animate) StartupScene(ready = !store.busy) { App(store) }
                 else App(store)
             }
@@ -70,37 +84,51 @@ class MainActivity : ComponentActivity() {
 
 }
 
+private val paperTypography = Typography().let { base ->
+    base.copy(
+        headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold),
+        titleLarge = base.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold),
+        titleMedium = base.titleMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold),
+    )
+}
+
 private val dayColors =
     lightColorScheme(
-        primary = Color(0xFF40558A),
-        onPrimary = Color.White,
-        primaryContainer = Color(0xFFDDE5FF),
-        onPrimaryContainer = Color(0xFF162644),
-        secondary = Color(0xFF535F76),
-        secondaryContainer = Color(0xFFE3E8F4),
-        onSecondaryContainer = Color(0xFF2D384E),
-        background = Color(0xFFF5F6FA),
-        surface = Color(0xFFF5F6FA),
-        surfaceContainer = Color(0xFFE9EBF2),
-        surfaceContainerLow = Color(0xFFEFF1F7),
-        surfaceContainerHigh = Color(0xFFE0E4EE),
-        outlineVariant = Color(0xFFC5CAD8),
+        primary = Color(0xFF244637),
+        onPrimary = Color(0xFFFFFBF2),
+        primaryContainer = Color(0xFFE9E5D6),
+        onPrimaryContainer = Color(0xFF1F3428),
+        secondary = Color(0xFF516451),
+        secondaryContainer = Color(0xFFDCE6D7),
+        onSecondaryContainer = Color(0xFF233827),
+        background = Color(0xFFF9F5EB),
+        surface = Color(0xFFF9F5EB),
+        onSurface = Color(0xFF262721),
+        onSurfaceVariant = Color(0xFF5C5D52),
+        surfaceContainer = Color(0xFFF0EADD),
+        surfaceContainerLow = Color(0xFFF6F0E4),
+        surfaceContainerHigh = Color(0xFFE9E3D5),
+        outline = Color(0xFF797969),
+        outlineVariant = Color(0xFFD3CCBC),
     )
 private val nightColors =
     darkColorScheme(
-        primary = Color(0xFFAFC1F1),
-        onPrimary = Color(0xFF192D53),
-        primaryContainer = Color(0xFF32456D),
-        onPrimaryContainer = Color(0xFFE2E9FF),
-        secondary = Color(0xFFBBC5DC),
-        secondaryContainer = Color(0xFF364158),
-        onSecondaryContainer = Color(0xFFDFE7FC),
-        background = Color(0xFF17191F),
-        surface = Color(0xFF17191F),
-        surfaceContainer = Color(0xFF242731),
-        surfaceContainerLow = Color(0xFF20232C),
-        surfaceContainerHigh = Color(0xFF2C303C),
-        outlineVariant = Color(0xFF484D5D),
+        primary = Color(0xFFBCD7BE),
+        onPrimary = Color(0xFF172F21),
+        primaryContainer = Color(0xFF35493A),
+        onPrimaryContainer = Color(0xFFDDEBDA),
+        secondary = Color(0xFFBACCB7),
+        secondaryContainer = Color(0xFF354738),
+        onSecondaryContainer = Color(0xFFDBE9D7),
+        background = Color(0xFF1D211C),
+        surface = Color(0xFF1D211C),
+        onSurface = Color(0xFFF0ECDF),
+        onSurfaceVariant = Color(0xFFCDCDBE),
+        surfaceContainer = Color(0xFF282D26),
+        surfaceContainerLow = Color(0xFF222720),
+        surfaceContainerHigh = Color(0xFF33392F),
+        outline = Color(0xFFA1A293),
+        outlineVariant = Color(0xFF51584C),
     )
 
 internal fun JSONObject.list(key: String): List<JSONObject> {
@@ -111,7 +139,51 @@ internal fun JSONObject.list(key: String): List<JSONObject> {
 internal fun JSONObject.value(name: String) = if (isNull(name)) "" else optString(name)
 
 @Composable
+private fun PaperNavigation(tabs: List<String>, icons: List<Int>, selected: Int, select: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.background(colors.surfaceContainerLow)) {
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 5.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEachIndexed { index, label ->
+                val active = selected == index
+                val shape = RoundedCornerShape(12.dp)
+                val color by animateColorAsState(
+                    if (active) colors.onPrimary else colors.onSurface,
+                    tween(180), label = "Цвет вкладки",
+                )
+                val fill by animateColorAsState(
+                    if (active) colors.primary else colors.surfaceContainerLow,
+                    tween(180), label = "Фон вкладки",
+                )
+                Column(
+                    Modifier.weight(1f).clip(shape).background(fill)
+                        .selectable(active, role = Role.Tab) { select(index) }
+                        .heightIn(min = 52.dp).padding(horizontal = 3.dp, vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides color) {
+                        SchoolIcon(icons[index], null, Modifier.size(24.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class PaperRoute(val page: Int, val week: Boolean, val form: String, val item: String) {
+    val tabKey get() = page * 2 + if (week) 1 else 0
+    val key get() = if (form.isEmpty()) "tab/$tabKey" else "form/$form/$item"
+}
+
+@Composable
 private fun App(store: Store) {
+    val tabStates = rememberSaveableStateHolder()
+    var lastRoute by remember { mutableStateOf("") }
     var clearCount by rememberSaveable { mutableIntStateOf(0) }
 
     var tour by rememberSaveable { mutableIntStateOf(if (store.hasSeenTour) -1 else 0) }
@@ -121,6 +193,9 @@ private fun App(store: Store) {
     var form by rememberSaveable { mutableStateOf("") }
     var editing by rememberSaveable { mutableStateOf("{}") }
     var deletion by rememberSaveable { mutableStateOf("") }
+    var week by rememberSaveable { mutableStateOf(false) }
+    var backpack by rememberSaveable { mutableStateOf(false) }
+    var template by rememberSaveable { mutableStateOf(false) }
     fun open(kind: String, item: JSONObject = JSONObject()) {
         store.clearFeedback()
         editing = item.toString()
@@ -150,17 +225,23 @@ private fun App(store: Store) {
         page = tourReturnTab
         store.rememberTour()
     }
-    BackHandler(tour >= 0 || form.isNotEmpty() || page != 0) {
+    BackHandler(tour >= 0 || form.isNotEmpty() || page != 0 || week) {
         when {
             tour >= 0 -> closeTour()
             form.isNotEmpty() -> {
                 if (form == "sync") store.cancelLan()
                 form = ""
             }
-            else -> page = 0
+            page != 0 -> page = 0
+            else -> week = false
         }
     }
-    LaunchedEffect(tour) { if (tour >= 0) page = tourTabs[tour] }
+    LaunchedEffect(tour) {
+        if (tour >= 0) {
+            page = tourTabs[tour]
+            week = false
+        }
+    }
     val tabs = listOf("Расписание", "ДЗ", "Настройки")
     val icons = listOf(R.drawable.ic_calendar, R.drawable.ic_tasks, R.drawable.ic_settings)
     val snackbars = remember { SnackbarHostState() }
@@ -192,45 +273,26 @@ private fun App(store: Store) {
         topBar = {
             SchoolHeader(
                 if (form.isNotEmpty()) editorTitle(form, JSONObject(editing))
-                else if (page == 0) "Школьный день" else tabs[page],
-                branded = page == 0 && form.isEmpty(),
-                back =
-                    if (form.isEmpty()) null
-                    else {
-                        {
-                            if (form == "sync") store.cancelLan()
-                            form = ""
-                        }
-                    },
+                else if (page == 1) "Домашние задания" else tabs[page],
+                back = if (form.isEmpty()) null else {
+                    {
+                        if (form == "sync") store.cancelLan()
+                        form = ""
+                    }
+                },
+                backpack = if (form.isEmpty() && page == 0 && doc != null) {
+                    {
+                        if (tour >= 0) closeTour()
+                        backpack = true
+                    }
+                } else null,
             )
         },
         snackbarHost = { SnackbarHost(snackbars) },
         bottomBar = {
-            if (form.isEmpty())
-                NavigationBar {
-                    tabs.forEachIndexed { i, title ->
-                        NavigationBarItem(
-                            selected = page == i,
-                            onClick = {
-                                if (tour >= 0) closeTour()
-                                page = i
-                            },
-                            icon = { SchoolIcon(icons[i], null) },
-                            label = { Text(title) },
-                        )
-                    }
-                }
-        },
-        floatingActionButton = {
-            if (form.isEmpty() && page < 2 && doc != null) {
-                ExtendedFloatingActionButton(
-                    modifier =
-                        if (tour == 2) Modifier.guideOutline(MaterialTheme.shapes.large)
-                        else Modifier,
-                    text = { Text(if (page == 0) "Урок" else "Задание") },
-                    icon = { SchoolIcon(R.drawable.ic_add, null) },
-                    onClick = { if (page == 0) addLesson() else open("task") },
-                )
+            if (form.isEmpty()) PaperNavigation(tabs, icons, page) { selected ->
+                if (tour >= 0) closeTour()
+                page = selected
             }
         },
     ) { padding ->
@@ -242,80 +304,111 @@ private fun App(store: Store) {
                     ::closeTour,
                 )
             if (store.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            val content = Modifier.fillMaxSize().padding(horizontal = 16.dp)
-            when {
-                form.isNotEmpty() ->
-                    Column(content) {
-                        key(form, editing) {
-                            when (form) {
-                                "bells" -> BellEditor(JSONObject(editing), store) { form = "" }
-                                "sync" -> SyncScreen(store)
-                                else -> Editor(form, JSONObject(editing), date, store) { form = "" }
+            val route = PaperRoute(page, page == 0 && week, form, if (form.isEmpty()) "" else editing)
+            key(route.key) {
+                val screen = route
+                val motion = remember { Animatable(1f) }
+                LaunchedEffect(route.key) {
+                    if (lastRoute != route.key) {
+                        val wasMounted = lastRoute.isNotEmpty()
+                        lastRoute = route.key
+                        if (wasMounted) {
+                            motion.snapTo(0f)
+                            motion.animateTo(1f, tween(if (route.form.isEmpty()) 155 else 120,
+                                easing = FastOutSlowInEasing))
+                        }
+                    }
+                }
+                val body: @Composable () -> Unit = {
+                    val content = Modifier.fillMaxSize().graphicsLayer {
+                        val progress = motion.value
+                        alpha = 0.72f + 0.28f * progress
+                        translationY = if (screen.form.isEmpty()) 7.dp.toPx() * (1f - progress) else 0f
+                    }.padding(horizontal = 16.dp)
+                    when {
+                        screen.form.isNotEmpty() ->
+                            Column(content) {
+                                when (screen.form) {
+                                    "bells" -> BellEditor(JSONObject(screen.item), store) { form = "" }
+                                    "sync" -> SyncScreen(store)
+                                    else -> Editor(screen.form, JSONObject(screen.item), date, store) { form = "" }
+                                }
                             }
-                        }
-                    }
-                page == 2 ->
-                    PreferencesScreen(
-                        content,
-                        store,
-                        canExport = doc != null && !store.busy,
-                        showDataTip = tour == 3,
-                        onGuide = {
-                            tourReturnTab = page
-                            tour = 0
-                        },
-                        onImport = {
-                            importing.launch(
-                                arrayOf(
-                                    "application/json",
-                                    "text/plain",
-                                    "application/octet-stream",
-                                )
+                        screen.page == 2 ->
+                            PreferencesScreen(
+                                content,
+                                store,
+                                canExport = doc != null && !store.busy,
+                                showDataTip = tour == 3,
+                                onGuide = {
+                                    tourReturnTab = page
+                                    tour = 0
+                                },
+                                onImport = {
+                                    importing.launch(
+                                        arrayOf(
+                                            "application/json",
+                                            "text/plain",
+                                            "application/octet-stream",
+                                        )
+                                    )
+                                },
+                                onExport = { exporting.launch("school-day.json") },
+                                onBells = { view?.optJSONObject("bells_config")?.let { open("bells", it) } },
+                                onSync = { open("sync") },
                             )
-                        },
-                        onExport = { exporting.launch("school-day.json") },
-                        onBells = { view?.optJSONObject("bells_config")?.let { open("bells", it) } },
-                        onSync = { open("sync") },
-                    )
-                doc == null ->
-                    Column(content) {
-                        EmptyState(R.drawable.ic_calendar, "Расписание не открыто", "")
-                        TextButton(onClick = store::load, enabled = !store.busy) {
-                            Text("Повторить")
-                        }
+                        doc == null ->
+                            Column(content) {
+                                EmptyState(R.drawable.ic_calendar, "Расписание не открыто", "")
+                                TextButton(onClick = store::load, enabled = !store.busy) {
+                                    Text("Повторить")
+                                }
+                            }
+                        screen.page == 0 && screen.week ->
+                            WeekScreen(content, date, { date = it }, doc.list("lessons"),
+                                onDay = { date = it; week = false },
+                                onTemplate = { template = true }, store = store)
+                        screen.page == 0 ->
+                            ScheduleScreen(
+                                content,
+                                date,
+                                { date = it },
+                                day,
+                                lessons,
+                                view?.optJSONObject("short_ends"),
+                                store.rooms,
+                                tour,
+                                onDay = { open("day", day) },
+                                onWeek = { if (tour >= 0) closeTour(); week = true },
+                                onAdd = ::addLesson,
+                                onEdit = { open("lesson", it) },
+                                onDelete = {
+                                    deletion =
+                                        obj("op" to "delete_lesson", "id" to it.getString("id")).toString()
+                                },
+                            )
+                        else ->
+                            HomeworkScreen(
+                                content,
+                                tasks,
+                                !store.busy,
+                                onAdd = { open("task") },
+                                onClear = { clearCount = it },
+                                onEdit = { open("task", it) },
+                                onDone = { item, done ->
+                                    store.edit(taskCommand("complete", item).put("done", done))
+                                },
+                                onDelete = { deletion = taskCommand("delete_task", it).toString() },
+                            )
                     }
-                page == 0 ->
-                    ScheduleScreen(
-                        content,
-                        date,
-                        { date = it },
-                        day,
-                        lessons,
-                        view?.optJSONObject("short_ends"),
-                        store.rooms,
-                        tour,
-                        onDay = { open("day", day) },
-                        onEdit = { open("lesson", it) },
-                        onDelete = {
-                            deletion =
-                                obj("op" to "delete_lesson", "id" to it.getString("id")).toString()
-                        },
-                    )
-                else ->
-                    HomeworkScreen(
-                        content,
-                        tasks,
-                        !store.busy,
-                        onClear = { clearCount = it },
-                        onEdit = { open("task", it) },
-                        onDone = { item, done ->
-                            store.edit(taskCommand("complete", item).put("done", done))
-                        },
-                        onDelete = { deletion = taskCommand("delete_task", it).toString() },
-                    )
+                }
+                if (screen.form.isEmpty()) tabStates.SaveableStateProvider(screen.tabKey, body)
+                else body()
             }
         }
     }
+    if (template) PlannerDialog(store, template = true, selectedDate = date) { template = false }
+    if (backpack) PlannerDialog(store, template = false, selectedDate = date) { backpack = false }
     if (clearCount > 0)
         AlertDialog(
             onDismissRequest = { clearCount = 0 },

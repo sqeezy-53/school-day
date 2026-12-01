@@ -238,6 +238,22 @@ private fun delta(name: String, counts: JSONObject): String =
 
 private fun describe(record: JSONObject?): String {
     if (record == null) return "Запись удалена"
+    when (record.value("kind")) {
+        "weekly" -> record.optJSONObject("lesson")?.let { lesson ->
+            val days = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+            return "Шаблон · ${days[lesson.getInt("weekday")]} · ${lesson.value("title")} " +
+                "${lesson.value("time").take(5)}–${lesson.value("end").take(5)} · ${lesson.value("room")}"
+        }
+        "pack" -> record.optJSONObject("item")?.let { item ->
+            return "Рюкзак · ${item.value("label")} · " +
+                item.optJSONObject("scope")?.value("value").orEmpty().ifBlank { "Всегда" }
+        }
+        "mark" -> {
+            val state = if (record.optBoolean("done", true)) "Собрано" else "Не собрано"
+            return "$state · ${record.value("label")} · ${record.value("date")}"
+        }
+        "occurrence" -> return "Урок по шаблону · ${record.value("date")}"
+    }
     return buildList {
         for (key in listOf("title", "date", "time", "end", "room", "note", "homework", "body")) {
             val value = record.value(key)

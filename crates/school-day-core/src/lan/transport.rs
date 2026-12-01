@@ -30,7 +30,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
-const ALPN: &[u8] = b"school-day-lan/3";
+const ALPN: &[u8] = b"school-day-lan/4";
 const CONTROL: usize = 1024;
 const HANDSHAKE: Duration = Duration::from_secs(6);
 const SESSION: Duration = Duration::from_secs(180);
@@ -117,6 +117,10 @@ impl Peer {
         self.endpoint
     }
 
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        self.id == other.id || self.key == other.key
+    }
+
     pub(crate) fn set_address(&mut self, address: std::net::Ipv4Addr) -> Result<()> {
         let endpoint = SocketAddrV4::new(address, self.endpoint.port());
         validate_endpoint(endpoint)?;
@@ -200,7 +204,7 @@ fn validate_endpoint(endpoint: SocketAddrV4) -> Result<()> {
 }
 
 struct RawKeyVerifier {
-    pin: Option<Vec<u8>>,
+    pins: Option<Vec<Vec<u8>>>,
     signatures: WebPkiSupportedAlgorithms,
 }
 
@@ -219,9 +223,9 @@ impl RawKeyVerifier {
         if !chain.is_empty()
             || validate_spki(spki.as_ref()).is_err()
             || self
-                .pin
+                .pins
                 .as_ref()
-                .is_some_and(|pinned| pinned.as_slice() != spki.as_ref())
+                .is_some_and(|pins| !pins.iter().any(|key| key.as_slice() == spki.as_ref()))
         {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
@@ -272,7 +276,7 @@ impl ServerCertVerifier for RawKeyVerifier {
         _: &[u8],
         _: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        if self.pin.is_none() {
+        if self.pins.is_none() {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::UnknownIssuer,
             ));
@@ -372,13 +376,13 @@ impl Tls {
     fn server(
         socket: TcpStream,
         identity: &Identity,
-        pinned: Option<&Peer>,
+        pinned: Option<&[Peer]>,
         cancel: Cancel,
         limit: Instant,
     ) -> Result<Self> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(RawKeyVerifier {
-            pin: pinned.map(|peer| peer.key.clone()),
+            pins: pinned.map(|peers| peers.iter().map(|peer| peer.key.clone()).collect()),
             signatures: provider.signature_verification_algorithms,
         });
         let mut config = ServerConfig::builder_with_provider(provider)
@@ -410,7 +414,7 @@ impl Tls {
         let tcp = TcpStream::connect_timeout(&peer.endpoint.into(), HANDSHAKE)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(RawKeyVerifier {
-            pin: Some(peer.key.clone()),
+            pins: Some(vec![peer.key.clone()]),
             signatures: provider.signature_verification_algorithms,
         });
         let mut config = ClientConfig::builder_with_provider(provider)
@@ -478,6 +482,30 @@ impl Channel {
         Tls::client(identity, peer, cancel, Instant::now() + SESSION).map(Self)
     }
 
+    pub(crate) fn accept_trusted<'a>(
+        listener: TcpListener,
+        identity: &Identity,
+        peers: &'a [Peer],
+        cancel: Cancel,
+        poll_interval: Duration,
+    ) -> Result<(Self, &'a Peer)> {
+        let until = Instant::now() + SESSION;
+        listener.set_nonblocking(true)?;
+        for _ in 0..MAX_TRIES {
+            let (tcp, _) = accept_socket(&listener, until, &cancel, poll_interval)?;
+            if let Ok(stream) = Tls::server(tcp, identity, Some(peers), cancel.clone(), until) {
+                let key = stream.peer_key()?;
+                let peer = peers
+                    .iter()
+                    .find(|peer| peer.key == key)
+                    .ok_or(Error::UntrustedDevice)?;
+                return Ok((Self(stream), peer));
+            }
+        }
+        Err(Error::UntrustedDevice)
+    }
+
+    #[cfg(test)]
     pub(crate) fn accept(
         listener: TcpListener,
         identity: &Identity,
@@ -485,16 +513,14 @@ impl Channel {
         cancel: Cancel,
         poll_interval: Duration,
     ) -> Result<Self> {
-        peer.validate(identity)?;
-        let until = Instant::now() + SESSION;
-        listener.set_nonblocking(true)?;
-        for _ in 0..MAX_TRIES {
-            let (tcp, _) = accept_socket(&listener, until, &cancel, poll_interval)?;
-            if let Ok(stream) = Tls::server(tcp, identity, Some(peer), cancel.clone(), until) {
-                return Ok(Self(stream));
-            }
-        }
-        Err(Error::UntrustedDevice)
+        Self::accept_trusted(
+            listener,
+            identity,
+            std::slice::from_ref(peer),
+            cancel,
+            poll_interval,
+        )
+        .map(|(channel, _)| channel)
     }
 
     pub(crate) fn send(&mut self, kind: u8, body: &[u8], limit: usize) -> Result<()> {
@@ -582,6 +608,7 @@ fn accept_socket(
 pub struct Pairing {
     listener: TcpListener,
     invitation: Invitation,
+    sync_port: u16,
     until: Instant,
 }
 
@@ -590,6 +617,13 @@ pub struct Pairing {
 struct PairRequest {
     id: RecordId,
     token: [u8; 32],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PairAccepted {
+    id: RecordId,
+    port: u16,
 }
 
 impl Pairing {
@@ -612,8 +646,13 @@ impl Pairing {
         Ok(Self {
             listener,
             invitation: Invitation { host, token },
+            sync_port: endpoint.port(),
             until: Instant::now() + INVITE_TTL,
         })
+    }
+
+    pub(crate) fn use_sync_port(&mut self, port: u16) {
+        self.sync_port = port;
     }
 
     pub fn invitation(&self) -> &Invitation {
@@ -656,7 +695,7 @@ impl Pairing {
 
             let peer = Peer {
                 id: request.id,
-                endpoint: self.invitation.host.endpoint,
+                endpoint: SocketAddrV4::new(*self.invitation.host.endpoint.ip(), self.sync_port),
                 key: link.0.peer_key()?,
             };
             peer.validate(identity)?;
@@ -671,7 +710,13 @@ impl Pairing {
             if Instant::now() >= self.until {
                 return Err(Error::InvitationExpired);
             }
-            link.send_control(2, &identity.id)?;
+            link.send_control(
+                2,
+                &PairAccepted {
+                    id: identity.id,
+                    port: self.sync_port,
+                },
+            )?;
             let agreed: RecordId = link.receive_control(3)?;
             if agreed != peer.id {
                 return Err(Error::UntrustedDevice);
@@ -691,7 +736,7 @@ pub(crate) fn pair_client(
     approve: impl FnOnce(&str) -> bool,
     persist: impl FnOnce(&Peer) -> Result<()>,
 ) -> Result<()> {
-    let peer = invitation.host;
+    let mut peer = invitation.host;
     let mut link = Channel::connect(identity, &peer, cancel.clone())?;
     link.send_control(
         1,
@@ -705,10 +750,12 @@ pub(crate) fn pair_client(
         return Err(Error::Rejected);
     }
     cancel.check()?;
-    let server_id: RecordId = link.receive_control(2)?;
-    if server_id != peer.id {
+    let accepted: PairAccepted = link.receive_control(2)?;
+    if accepted.id != peer.id {
         return Err(Error::UntrustedDevice);
     }
+    peer.endpoint.set_port(accepted.port);
+    peer.validate(identity)?;
     persist(&peer)?;
     link.send_control(3, &identity.id)?;
     let stored: RecordId = link.receive_control(4)?;
@@ -800,7 +847,7 @@ mod tests {
                 Tls::server(
                     socket,
                     &desktop,
-                    Some(&pinned_phone),
+                    Some(std::slice::from_ref(&pinned_phone)),
                     Cancel::default(),
                     Instant::now() + Duration::from_secs(4),
                 )
@@ -846,7 +893,7 @@ mod tests {
                     Tls::server(
                         socket,
                         &desktop,
-                        Some(&client),
+                        Some(std::slice::from_ref(&client)),
                         Cancel::default(),
                         Instant::now() + Duration::from_secs(4),
                     )

@@ -379,19 +379,28 @@ class Store(val app: Application) : AndroidViewModel(app) {
         val recovery = runCatching { lanCommand("recover") }.exceptionOrNull()
         val original = currentFile()
         val raw = original ?: "[]".toByteArray()
-        val result = call(raw, obj("op" to "open"))
+        val canGenerate = recovery == null && runCatching { lanCommand("guard") }.isSuccess
+        val result = call(raw, obj("op" to if (canGenerate) "refresh_week" else "open"))
         val next = result.getJSONObject("document").toString().toByteArray()
         val migrated = original != null && result.getBoolean("migrated")
         if (migrated) {
             AtomicFile(File(app.filesDir, "before-migration-${java.util.UUID.randomUUID()}.json"))
                 .store(raw)
-            file.store(next)
         }
-        if (onlyIfChanged && next.contentEquals(bytes)) return
+        val changed = result.optBoolean("changed")
+        if (onlyIfChanged && !migrated && !changed && next.contentEquals(bytes)) return
+        if (migrated || changed) storeDocument(result)
         bytes = next
         cleanupCheckpoint = null
         show(result, recovery?.localizedMessage
             ?: if (migrated) "Формат обновлён. Исходная копия сохранена." else "")
+    }
+
+    fun readBackpack(date: String, reply: (Result<JSONObject>) -> Unit) {
+        worker.execute {
+            val result = runCatching { call(bytes, obj("op" to "backpack", "date" to date)) }
+            main.post { reply(result) }
+        }
     }
 
     fun edit(cmd: JSONObject, saved: () -> Unit = {}) = work {

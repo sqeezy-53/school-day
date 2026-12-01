@@ -155,7 +155,7 @@ pub fn indicator(
     let (button, dot) = super::indicator_button();
     let (_, body, check) = super::popover_parts(&button, &format!("Версия {}", super::VERSION));
     let preferences = crate::column(4);
-    let auto = super::preference_switch(&preferences, "Проверять при запуске", automatic);
+    let auto = super::preference_switch(&preferences, "Следить за обновлениями", automatic);
     body.append(&preferences);
     let feedback = crate::text("", "muted");
     feedback.set_visible(false);
@@ -164,6 +164,26 @@ pub fn indicator(
     let install = gtk::Button::with_label("Установить");
     install.set_visible(false);
     body.append(&install);
+    let center = gtk::Button::with_label("Открыть в центре приложений");
+    body.append(&center);
+    let status = feedback.downgrade();
+    center.connect_clicked(move |_| {
+        let uri = concat!("appstream://", "io.github.sqeezy_53.school-day");
+        let status = status.clone();
+        gio::AppInfo::launch_default_for_uri_async(
+            uri,
+            None::<&gio::AppLaunchContext>,
+            None::<&gio::Cancellable>,
+            move |result| {
+                if let Err(error) = result {
+                    crate::storage::log_update_error(&format!("Центр приложений Flatpak: {error}"));
+                    if let Some(label) = status.upgrade() {
+                        crate::notify(&label, "Проверьте через flatpak update");
+                    }
+                }
+            },
+        );
+    });
     let save = Rc::new(save);
     let save_badge = Rc::clone(&save);
     let update = install.downgrade();
@@ -185,8 +205,14 @@ pub fn indicator(
     let generation = Rc::new(Cell::new(0u64));
     let (label, action, icon) = (feedback.downgrade(), install.downgrade(), dot.downgrade());
     let (holder, counter) = (state.clone(), generation.clone());
+    let manual_check = check.downgrade();
     let start = Rc::new(move || {
-        holder.borrow_mut().take();
+        if holder.borrow().is_some() {
+            return;
+        }
+        if let Some(check) = manual_check.upgrade() {
+            check.set_sensitive(false);
+        }
         counter.set(counter.get().wrapping_add(1));
         let ticket = counter.get();
         if let Some(label) = label.upgrade() {
@@ -203,6 +229,7 @@ pub fn indicator(
             action.clone(),
             icon.clone(),
         );
+        let manual_check = manual_check.clone();
         glib::spawn_future_local(async move {
             let result = watch(label.clone(), action, icon, counter.clone(), ticket).await;
             if ticket != counter.get() {
@@ -211,20 +238,18 @@ pub fn indicator(
             match result {
                 Ok(m) => {
                     *holder.borrow_mut() = Some(m);
-                    glib::timeout_add_seconds_local_once(12, move || {
-                        if counter.get() == ticket
-                            && let Some(label) =
-                                label.upgrade().filter(|l| l.label() == super::CHECKING)
-                        {
-                            eprintln!(
-                                "Проверка обновлений Flatpak: портал не прислал ответ за 12 секунд"
-                            );
-                            label.set_label(super::CHECK_FAILED);
-                        }
-                    });
+                    if let Some(label) = label
+                        .upgrade()
+                        .filter(|label| label.label() == super::CHECKING)
+                    {
+                        label.set_label("Flatpak проверяет в фоне");
+                    }
                 }
                 Err(e) => {
                     crate::storage::log_update_error(&format!("Проверка обновлений Flatpak: {e}"));
+                    if let Some(check) = manual_check.upgrade() {
+                        check.set_sensitive(true);
+                    }
                     if let Some(label) = label.upgrade() {
                         label.set_label(super::CHECK_FAILED);
                     }
@@ -242,6 +267,7 @@ pub fn indicator(
     let auto_dot = dot.downgrade();
     let saved = Cell::new(automatic);
     let auto_action = install.downgrade();
+    let auto_check = check.downgrade();
     auto.connect_active_notify(move |check| {
         let value = check.is_active();
         if value == saved.get() {
@@ -255,6 +281,9 @@ pub fn indicator(
                 } else {
                     generation.set(generation.get().wrapping_add(1));
                     holder.borrow_mut().take();
+                    if let Some(check) = auto_check.upgrade() {
+                        check.set_sensitive(true);
+                    }
                     if let Some(b) = auto_action.upgrade() {
                         b.set_visible(false);
                     }

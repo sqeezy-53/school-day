@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JObject};
 use jni::sys::jbyteArray;
+use school_day_core::lessons::planner::Entry;
 use school_day_core::lessons::{
     DayOptions, HomeworkId, Lesson, Lessons, MAX_BYTES, RecordId, SchoolData,
 };
@@ -14,6 +15,25 @@ use serde_json::{Value, json};
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
     Open,
+    RefreshWeek,
+    Backpack {
+        date: NaiveDate,
+    },
+    RepeatWeek {
+        date: NaiveDate,
+    },
+    SavePlan {
+        id: Option<RecordId>,
+        entry: Entry,
+    },
+    DeletePlan {
+        id: RecordId,
+    },
+    MarkPacked {
+        date: NaiveDate,
+        label: String,
+        done: bool,
+    },
     SaveLesson {
         lesson: Lesson,
         id: Option<RecordId>,
@@ -66,8 +86,17 @@ fn execute(document: &[u8], command: &[u8]) -> Result<Value, String> {
     }
     let (data, migrated) = SchoolData::decode(document)?;
     let lessons = Lessons::new(data);
+    let today = chrono::Local::now().date_naive();
     match serde_json::from_slice(command).map_err(|e| e.to_string())? {
         Command::Open => {}
+        Command::RefreshWeek => lessons.refresh_week(today)?,
+        Command::Backpack { date } => {
+            return serde_json::to_value(lessons.data().backpack(date)).map_err(|e| e.to_string());
+        }
+        Command::RepeatWeek { date } => lessons.repeat_week(date, today)?,
+        Command::SavePlan { id, entry } => lessons.save_plan(id, entry, today)?,
+        Command::DeletePlan { id } => lessons.delete_plan(id, today)?,
+        Command::MarkPacked { date, label, done } => lessons.mark_packed(date, &label, done)?,
         Command::SaveLesson { mut lesson, id } => {
             if let Some(id) = id {
                 let items = lessons.borrow();
@@ -124,7 +153,7 @@ fn execute(document: &[u8], command: &[u8]) -> Result<Value, String> {
         })
         .collect();
     Ok(
-        json!({"document":*data,"tasks":tasks,"migrated":migrated,"bells":slots,"bells_config":bells,"short_ends":short_ends}),
+        json!({"document":*data,"tasks":tasks,"migrated":migrated,"changed":lessons.revision() != 0,"bells":slots,"bells_config":bells,"short_ends":short_ends}),
     )
 }
 

@@ -128,6 +128,7 @@ impl Checkpoint {
         self.document.lessons == schedule.lessons
             && self.document.pending_homework == schedule.pending_homework
             && self.document.days == schedule.days
+            && self.document.planner == schedule.planner
     }
 
     pub(crate) fn schedule(&self, local: &SchoolData) -> SchoolData {
@@ -155,7 +156,7 @@ impl Checkpoint {
         let live = persistent_ids(&state.document);
         if state.deleted.iter().any(|key| {
             let id = match key {
-                Key::Lesson(id) | Key::Task(id) => id,
+                Key::Lesson(id) | Key::Task(id) | Key::Plan(id) => id,
                 _ => return true,
             };
             id.is_nil() || live.contains(key)
@@ -195,6 +196,7 @@ enum Record<'a> {
     Lesson(&'a Lesson),
     Task(&'a PendingHomework),
     Day(&'a DayOptions),
+    Plan(&'a super::planner::Entry),
 }
 
 fn records(data: &SchoolData) -> BTreeMap<Key, Record<'_>> {
@@ -211,6 +213,11 @@ fn records(data: &SchoolData) -> BTreeMap<Key, Record<'_>> {
                 .iter()
                 .map(|(date, options)| (Key::Day(*date), Record::Day(options))),
         )
+        .chain(
+            data.planner
+                .iter()
+                .map(|(id, entry)| (Key::Plan(*id), Record::Plan(entry))),
+        )
         .collect()
 }
 
@@ -226,6 +233,7 @@ fn persistent_ids(data: &SchoolData) -> BTreeSet<Key> {
             .flatten()
         })
         .chain(data.pending_homework.iter().map(|task| Key::Task(task.id)))
+        .chain(data.planner.keys().copied().map(Key::Plan))
         .collect()
 }
 
@@ -311,6 +319,8 @@ impl<'a> MergePlan<'a> {
             conflicts: 0,
         };
         let mut entries = BTreeMap::new();
+        let local_snapshot = local;
+        let incoming_snapshot = incoming;
         for key in keys {
             let local = left.get(&key).copied();
             let incoming = right.get(&key).copied();
@@ -322,7 +332,14 @@ impl<'a> MergePlan<'a> {
                             if lesson.homework_id.is_some_and(|id| state.deleted.contains(&Key::Task(id))))
                     })
             });
-            let proposed = if restores_deleted_record {
+            let restores_cancelled_occurrence = match key {
+                Key::Lesson(id) if previous.is_none() => {
+                    (local.is_some() && incoming_snapshot.document.suppressed(id))
+                        || (incoming.is_some() && local_snapshot.document.suppressed(id))
+                }
+                _ => false,
+            };
+            let proposed = if restores_deleted_record || restores_cancelled_occurrence {
                 None
             } else if local == incoming {
                 review.matching += usize::from(local.is_some());
@@ -381,6 +398,7 @@ impl<'a> MergePlan<'a> {
             Some(Record::Lesson(record)) => serde_json::to_value(record),
             Some(Record::Task(record)) => serde_json::to_value(record),
             Some(Record::Day(record)) => serde_json::to_value(record),
+            Some(Record::Plan(record)) => serde_json::to_value(record),
             None => return Ok(None),
         }
         .map(Some)
@@ -415,6 +433,11 @@ impl<'a> MergePlan<'a> {
             match entry.for_side(choice) {
                 Some(Record::Lesson(lesson)) => document.lessons.push(lesson.clone()),
                 Some(Record::Task(task)) => document.pending_homework.push(task.clone()),
+                Some(Record::Plan(record)) => {
+                    if let Key::Plan(id) = key {
+                        document.planner.insert(*id, record.clone());
+                    }
+                }
                 Some(Record::Day(options)) => {
                     if let Key::Day(day) = key {
                         document.days.insert(*day, *options);
@@ -422,6 +445,17 @@ impl<'a> MergePlan<'a> {
                 }
                 None => {}
             }
+        }
+        let restored: Vec<_> = document
+            .lessons
+            .iter()
+            .filter_map(|lesson| {
+                (document.suppressed(lesson.id) && choices.contains_key(&Key::Lesson(lesson.id)))
+                    .then_some(lesson.id)
+            })
+            .collect();
+        for id in restored {
+            document.suppress_occurrence(id, false);
         }
         // Independent edits can still overlap or assign the same homework ID
         // to two places. Reject the whole candidate through the existing format validator.

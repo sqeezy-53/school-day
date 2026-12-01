@@ -219,7 +219,19 @@ pub fn install(
     let weak = Rc::downgrade(&tour);
     overlay.connect_get_child_position(move |overlay, child| {
         let tour = weak.upgrade()?;
-        (child == tour.card.upcast_ref::<gtk::Widget>()).then(|| tour.place_card(overlay))
+        if child == tour.card.upcast_ref::<gtk::Widget>() {
+            return Some(tour.place_card(overlay));
+        }
+        if child == tour.highlight.upcast_ref::<gtk::Widget>() {
+            let bounds = tour.scroll.upgrade()?.compute_bounds(overlay)?;
+            return Some(gdk::Rectangle::new(
+                bounds.x() as i32,
+                bounds.y() as i32,
+                bounds.width() as i32,
+                bounds.height() as i32,
+            ));
+        }
+        None
     });
 
     let weak = Rc::downgrade(&tour);
@@ -236,11 +248,13 @@ pub fn install(
         let Some(tour) = weak.upgrade() else {
             return;
         };
-        if let Some(bounds) = tour
-            .overlay
-            .upgrade()
-            .and_then(|overlay| tour.target_bounds(&overlay))
-            && bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
+        if let Some(overlay) = tour.overlay.upgrade()
+            && let Some(point) = tour
+                .highlight
+                .compute_point(&overlay, &graphene::Point::new(x as f32, y as f32))
+            && tour
+                .target_bounds(&overlay)
+                .is_some_and(|bounds| bounds.contains_point(&point))
         {
             tour.try_target();
         }
@@ -287,6 +301,10 @@ pub fn install(
         ) {
             return glib::Propagation::Proceed;
         }
+        if key == gdk::Key::Escape {
+            tour.finish();
+            return glib::Propagation::Stop;
+        }
         if let Some(focus) = tour
             .window
             .upgrade()
@@ -297,7 +315,6 @@ pub fn install(
             return glib::Propagation::Proceed;
         }
         match key {
-            gdk::Key::Escape => tour.finish(),
             gdk::Key::Left => tour.previous(),
             gdk::Key::Right => tour.advance(),
             gdk::Key::F2 => tour.try_target(),
@@ -599,7 +616,12 @@ impl Tour {
         let minimum_width = self.card.measure(gtk::Orientation::Horizontal, -1).0;
         let available_width = (overlay.width() - 2 * EDGE).max(minimum_width);
         let mut width = CARD_WIDTH.max(minimum_width).min(available_width);
-        let available_height = overlay.height() - 2 * EDGE;
+        let top = self
+            .scroll
+            .upgrade()
+            .and_then(|scroll| scroll.compute_bounds(overlay))
+            .map_or(EDGE, |bounds| bounds.y().ceil() as i32 + EDGE);
+        let available_height = overlay.height() - top - EDGE;
         let card_height = |width| {
             let (minimum, natural, _, _) = self.card.measure(gtk::Orientation::Vertical, width);
             natural.min(available_height.max(minimum))
@@ -613,7 +635,7 @@ impl Tour {
             let above = target.y().floor() as i32 - GAP - height;
             y = below;
             if below + height + EDGE > overlay.height() {
-                if above >= EDGE {
+                if above >= top {
                     y = above;
                 } else {
                     let right = (target.x() + target.width()).ceil() as i32 + GAP;
@@ -631,20 +653,20 @@ impl Tour {
                         };
                         y = (target.y() + target.height() / 2.0).round() as i32 - height / 2;
                     } else {
-                        let above = target.y().floor() as i32 - GAP - EDGE;
+                        let above = target.y().floor() as i32 - GAP - top;
                         let below_room = overlay.height() - EDGE - below;
                         let room = above.max(below_room);
                         let minimum = self.card.measure(gtk::Orientation::Vertical, width).0;
                         if room >= minimum {
                             height = room;
-                            y = if below_room >= above { below } else { EDGE };
+                            y = if below_room >= above { below } else { top };
                         }
                     }
                 }
             }
         }
         x = x.clamp(EDGE, (overlay.width() - width - EDGE).max(EDGE));
-        y = y.clamp(EDGE, (overlay.height() - height - EDGE).max(EDGE));
+        y = y.clamp(top, (overlay.height() - height - EDGE).max(top));
         gdk::Rectangle::new(x, y, width, height)
     }
 
@@ -652,7 +674,10 @@ impl Tour {
         let Some(overlay) = self.overlay.upgrade() else {
             return;
         };
-        if let Some(target) = self.target_bounds(&overlay) {
+        if let Some(target) = self.target_bounds(&overlay)
+            && let Some(clip) = self.highlight.compute_bounds(&overlay)
+        {
+            context.translate(-f64::from(clip.x()), -f64::from(clip.y()));
             context.set_source_rgb(0.42, 0.69, 1.0);
             context.set_line_width(2.0);
             spotlight_path(context, target);

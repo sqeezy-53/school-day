@@ -57,6 +57,9 @@ pub fn schedule_page(
     undo: Option<&UndoHandle>,
 ) -> (gtk::Box, gtk::Calendar) {
     let page = page("Расписание");
+    if !lessons.is_practice() {
+        crate::planner::refresh(&lessons, status);
+    }
     let calendar = gtk::Calendar::new();
     let date = date_button_with_holidays(&calendar, true);
     Anchor::Date.mark(&date);
@@ -102,9 +105,10 @@ pub fn schedule_page(
     });
     date_controls.append(&today);
     toolbar.append(&date_controls);
-    toolbar.append(&day_options_button(
-        &lessons, &calendar, &list, status, undo,
-    ));
+    let day = day_options_button(&lessons, &calendar, &list, status, undo);
+    if lessons.is_practice() {
+        toolbar.append(&day);
+    }
     let add = primary("Добавить урок");
     Anchor::AddLesson.mark(&add);
     let (items, calendar_for_add, status_for_add, weak_list) = (
@@ -127,7 +131,17 @@ pub fn schedule_page(
         }
     });
     toolbar.append(&add);
-    page.append(&toolbar);
+    let actions = column(8);
+    actions.append(&toolbar);
+    if !lessons.is_practice() {
+        let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        chips.append(&day);
+        for button in crate::planner::buttons(&lessons, &calendar, status) {
+            chips.append(&button);
+        }
+        actions.append(&chips);
+    }
+    page.append(&actions);
     page.append(&list.content);
 
     if let Some(undo) = undo.cloned() {
@@ -214,6 +228,9 @@ pub fn schedule_page(
     let status_for_map = status.clone();
     let undo_for_map = undo.cloned();
     page.connect_map(move |_| {
+        if !items_for_map.is_practice() {
+            crate::planner::refresh(&items_for_map, &status_for_map);
+        }
         if list.revision.get() != items_for_map.revision()
             || list.display.get() != crate::settings::display()
             || !crate::settings::display().finished
@@ -745,6 +762,7 @@ fn render_lessons(
         time.add_css_class("muted");
         time.add_css_class("lesson-time");
         time.set_xalign(0.0);
+        time.set_width_chars(6);
         time.set_visible(prefs.times);
         time.set_valign(gtk::Align::Start);
         time.set_margin_top(2);

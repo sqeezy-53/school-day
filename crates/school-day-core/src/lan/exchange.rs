@@ -206,8 +206,9 @@ impl Profile {
         mut review: impl FnMut(&Review, Option<&[Side]>) -> Option<Vec<Side>>,
     ) -> Result<Outcome> {
         let _lease = self.session()?;
-        let peer = self.peer()?.ok_or(Error::UntrustedDevice)?;
-        if listener.local_addr()? != peer.endpoint().into() {
+        let peers = self.peers()?;
+        let first = peers.first().ok_or(Error::UntrustedDevice)?;
+        if listener.local_addr()? != first.endpoint().into() {
             return Err(Error::InvalidAddress);
         }
         let poll = if mode == SessionMode::Automatic {
@@ -215,14 +216,15 @@ impl Profile {
         } else {
             35
         };
-        let mut link = Channel::accept(
+        let (mut link, peer) = Channel::accept_trusted(
             listener,
             &self.identity,
-            &peer,
+            &peers,
             cancel.clone(),
             std::time::Duration::from_millis(poll),
         )?;
-        let mut state = self.state(&peer)?;
+        self.check_hold(peer.id())?;
+        let mut state = self.state(peer)?;
         let current = self.read_schedule()?;
         let local_status = Status::new(self.identity.id(), &state, &current, mode);
         link.send_control(STATUS, &local_status)?;
@@ -323,6 +325,7 @@ impl Profile {
     ) -> Result<Outcome> {
         let _lease = self.session()?;
         let peer = self.peer()?.ok_or(Error::UntrustedDevice)?;
+        self.check_hold(peer.id())?;
         let mut state = self.state(&peer)?;
         let mut link = Channel::connect(&self.identity, &peer, cancel.clone())?;
         let remote: Status = link.receive_control(STATUS)?;
@@ -520,6 +523,11 @@ mod tests {
     fn paired(a: &Path, b: &Path) -> (Profile, Profile) {
         let host = Profile::open(a).unwrap();
         let client = Profile::open(b).unwrap();
+        add_client(&host, &client);
+        (host, client)
+    }
+
+    fn add_client(host: &Profile, client: &Profile) {
         let offer = host.invite("127.0.0.1:0".parse().unwrap()).unwrap();
         let encoded = offer.invitation().encode();
         let invite = Invitation::decode(&encoded).unwrap();
@@ -541,7 +549,6 @@ mod tests {
         });
         assert!(host.peer().unwrap().is_some());
         assert!(client.peer().unwrap().is_some());
-        (host, client)
     }
 
     fn save(path: &Path, lessons: Vec<Value>, tasks: Vec<Value>) {
@@ -586,6 +593,101 @@ mod tests {
             let join = client.join(Cancel::default(), phone).unwrap();
             (serve.join().unwrap().unwrap(), join)
         })
+    }
+
+    #[test]
+    fn two_clients_share_the_same_hub_without_sharing_checkpoints() {
+        let f = Fixture::new();
+        let a = f.profile("desktop");
+        let b = f.profile("phone");
+        let c = f.profile("tablet");
+        let (host, phone) = paired(&a, &b);
+        let tablet = Profile::open(&c).unwrap();
+        add_client(&host, &tablet);
+        assert_eq!(host.peers().unwrap().len(), 2);
+        assert_eq!(
+            phone.peer().unwrap().unwrap().endpoint(),
+            tablet.peer().unwrap().unwrap().endpoint()
+        );
+
+        for client in [&phone, &tablet] {
+            assert_eq!(
+                exchange(&host, client, |_| Some(vec![])).0,
+                Outcome::Synchronized
+            );
+        }
+        let document = crate::lessons::Lessons::new(phone.read_schedule().unwrap());
+        use crate::lessons::planner::{Entry, PackItem, PackScope};
+        document
+            .save_plan(
+                None,
+                Entry::Pack {
+                    item: PackItem {
+                        label: "Пенал".into(),
+                        scope: PackScope::Always,
+                    },
+                },
+                chrono::Local::now().date_naive(),
+            )
+            .unwrap();
+        fs::write(
+            b.join("lessons.json"),
+            serde_json::to_vec(&*document.data()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            exchange(&host, &phone, |_| panic!(
+                "Existing pair should merge one new item"
+            ))
+            .0,
+            Outcome::Synchronized
+        );
+        assert_eq!(
+            exchange(&host, &tablet, |_| panic!(
+                "Second pair should receive the new item"
+            ))
+            .0,
+            Outcome::Synchronized
+        );
+        assert_eq!(tablet.read_schedule().unwrap().planner().len(), 1);
+        let date = chrono::Local::now().date_naive().succ_opt().unwrap();
+        for done in [true, false, true] {
+            document.mark_packed(date, "Пенал", done).unwrap();
+            fs::write(
+                b.join("lessons.json"),
+                serde_json::to_vec(&*document.data()).unwrap(),
+            )
+            .unwrap();
+            for client in [&phone, &tablet] {
+                assert_eq!(
+                    exchange(&host, client, |_| panic!(
+                        "A toggle should merge automatically"
+                    ))
+                    .0,
+                    Outcome::Synchronized
+                );
+            }
+            assert!(
+                tablet
+                    .read_schedule()
+                    .unwrap()
+                    .planner()
+                    .values()
+                    .any(|entry| {
+                        matches!(entry, Entry::Mark { done: packed, .. } if *packed == done)
+                    })
+            );
+        }
+        host.revoke_peer(phone.identity.id()).unwrap();
+        let reopened = Profile::open(&a).unwrap();
+        assert_eq!(reopened.peers().unwrap()[0].id(), tablet.identity.id());
+        assert_eq!(
+            exchange(&reopened, &tablet, |_| panic!(
+                "Tablet checkpoint was preserved"
+            ))
+            .0,
+            Outcome::Unchanged
+        );
     }
 
     #[test]

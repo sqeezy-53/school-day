@@ -1,5 +1,6 @@
 use adw::prelude::*;
 use school_day_core::lan::{Cancel, Outcome, Profile, Review};
+use school_day_core::lessons::RecordId;
 use school_day_core::lessons::sync::Side;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::rc::Rc;
@@ -17,7 +18,7 @@ enum Event {
     PairCode(String, Sender<bool>),
     Review(Review, Option<Vec<Side>>, Sender<Option<Vec<Side>>>),
     State {
-        paired: bool,
+        devices: Vec<RecordId>,
         last_sync: Option<i64>,
     },
     Done(String, Option<Result<crate::lessons::SchoolData, String>>),
@@ -182,10 +183,15 @@ fn device_dialog(
     let pair = primary("Подключить устройство");
     let exchange = primary("Синхронизировать");
     exchange.set_sensitive(host.mode() != Mode::Off);
+    let device_names = gtk::StringList::new(&[]);
+    let devices = gtk::DropDown::new(Some(device_names.clone()), None::<gtk::Expression>);
+    devices.set_tooltip_text(Some("Сопряжённые устройства"));
+    let device_ids = Rc::new(std::cell::RefCell::new(Vec::<RecordId>::new()));
     let revoke = gtk::Button::with_label("Отключить устройство");
     revoke.add_css_class("flat");
     controls.append(&pair);
     controls.append(&exchange);
+    controls.append(&devices);
     controls.append(&revoke);
     controls.append(&network);
     controls.set_sensitive(false);
@@ -199,7 +205,8 @@ fn device_dialog(
             revoke.downgrade(),
             info.downgrade(),
         );
-        move |paired: bool, timestamp: Option<i64>| {
+        let (devices, ids) = (devices.downgrade(), device_ids.clone());
+        move |peers: Vec<RecordId>, timestamp: Option<i64>| {
             let (Some(pair), Some(change_address), Some(exchange), Some(revoke), Some(info)) = (
                 pair.upgrade(),
                 change_address.upgrade(),
@@ -209,7 +216,29 @@ fn device_dialog(
             ) else {
                 return;
             };
-            pair.set_visible(!paired);
+            let paired = !peers.is_empty();
+            pair.set_visible(peers.len() < 16);
+            let labels: Vec<_> = peers
+                .iter()
+                .map(|id| {
+                    let code = id.simple().to_string();
+                    format!("Устройство {}", &code[code.len() - 6..])
+                })
+                .collect();
+            device_names.splice(
+                0,
+                device_names.n_items(),
+                &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            *ids.borrow_mut() = peers;
+            if let Some(devices) = devices.upgrade() {
+                devices.set_visible(paired);
+                devices.set_selected(if paired {
+                    0
+                } else {
+                    gtk::INVALID_LIST_POSITION
+                });
+            }
             change_address.set_visible(paired);
             exchange.set_visible(paired);
             revoke.set_visible(paired);
@@ -223,7 +252,10 @@ fn device_dialog(
                 })
                 .unwrap_or_else(|| "обмена ещё не было".into());
             info.set_text(&if paired {
-                format!("Телефон подключён. Последний обмен: {stamp}.")
+                format!(
+                    "Подключено устройств: {}. Последний обмен: {stamp}.",
+                    ids.borrow().len()
+                )
             } else {
                 "Подключите телефон в той же локальной сети.".into()
             });
@@ -238,15 +270,20 @@ fn device_dialog(
         let result = gtk::gio::spawn_blocking(move || {
             let profile = Profile::open(&profile_dir).map_err(|err| err.to_string())?;
             Ok::<_, String>((
-                profile.peer().map_err(|err| err.to_string())?.is_some(),
+                profile
+                    .peers()
+                    .map_err(|err| err.to_string())?
+                    .iter()
+                    .map(|peer| peer.id())
+                    .collect(),
                 profile.last_sync().map_err(|err| err.to_string())?,
             ))
         })
         .await;
         if let Some(controls) = weak_controls.upgrade() {
             match result {
-                Ok(Ok((paired, last))) => {
-                    draw_initial(paired, last);
+                Ok(Ok((devices, last))) => {
+                    draw_initial(devices, last);
                     controls.set_sensitive(true);
                 }
                 Ok(Err(problem)) => info.set_text(&problem),
@@ -337,7 +374,7 @@ fn device_dialog(
                             show_review(stage, review, proposed, answer);
                         }
                     }
-                    Ok(Event::State { paired, last_sync }) => state(paired, last_sync),
+                    Ok(Event::State { devices, last_sync }) => state(devices, last_sync),
                     Ok(Event::Done(mut message, schedule)) => {
                         match schedule {
                             Some(Ok(data)) => {
@@ -398,6 +435,13 @@ fn device_dialog(
     exchange.connect_clicked(move |_| start(Action::Sync));
     let weak = dialog.downgrade();
     revoke.connect_clicked(move |_| {
+        let Some(id) = device_ids
+            .borrow()
+            .get(devices.selected() as usize)
+            .copied()
+        else {
+            return;
+        };
         if let Some(dialog) = weak.upgrade() {
             let confirm = adw::AlertDialog::builder()
                 .heading("Отключить устройство?")
@@ -408,7 +452,7 @@ fn device_dialog(
             confirm.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
             confirm.set_close_response("cancel");
             let launch = launch.clone();
-            confirm.connect_response(Some("ok"), move |_, _| launch(Action::Revoke));
+            confirm.connect_response(Some("ok"), move |_, _| launch(Action::Revoke(id)));
             confirm.present(Some(&dialog));
         }
     });
@@ -424,7 +468,7 @@ enum Action {
     Pair(String),
     Address(String),
     Sync,
-    Revoke,
+    Revoke(RecordId),
 }
 
 fn run(root: &std::path::Path, action: Action, tx: &Sender<Event>, cancel: &Cancel) -> String {
@@ -445,7 +489,7 @@ fn run(root: &std::path::Path, action: Action, tx: &Sender<Event>, cancel: &Canc
                         tx.send(Event::PairCode(code.to_owned(), answer)).is_ok()
                             && wait(reply, cancel).unwrap_or(false)
                     })
-                    .map(|()| "Телефон подключён".to_owned())
+                    .map(|()| "Устройство подключено".to_owned())
             }
             Action::Sync => {
                 let peer = profile
@@ -481,7 +525,7 @@ fn run(root: &std::path::Path, action: Action, tx: &Sender<Event>, cancel: &Canc
                         .to_owned()
                     })
             }
-            Action::Revoke => after_listener_stops(cancel, || profile.revoke())
+            Action::Revoke(id) => after_listener_stops(cancel, || profile.revoke_peer(id))
                 .map(|()| "Устройство отключено".to_owned()),
             Action::Address(value) => {
                 let address = value
@@ -494,9 +538,9 @@ fn run(root: &std::path::Path, action: Action, tx: &Sender<Event>, cancel: &Canc
                     .map(|()| "Адрес обновлён. Укажите его на телефоне".to_owned())
             }
         };
-        if let (Ok(peer), Ok(last_sync)) = (profile.peer(), profile.last_sync()) {
+        if let (Ok(peers), Ok(last_sync)) = (profile.peers(), profile.last_sync()) {
             let _ = tx.send(Event::State {
-                paired: peer.is_some(),
+                devices: peers.iter().map(|peer| peer.id()).collect(),
                 last_sync,
             });
         }
@@ -679,6 +723,45 @@ fn describe(value: Option<&serde_json::Value>) -> String {
     let Some(value) = value else {
         return "Запись удалена".into();
     };
+    if let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) {
+        use school_day_core::lessons::planner::WEEKDAYS;
+        return match kind {
+            "weekly" => {
+                let lesson = &value["lesson"];
+                let day = lesson["weekday"]
+                    .as_u64()
+                    .and_then(|index| WEEKDAYS.get(index as usize))
+                    .copied()
+                    .unwrap_or("");
+                format!(
+                    "Шаблон недели · {day}\n{} {}–{} · {}",
+                    lesson["title"].as_str().unwrap_or(""),
+                    lesson["time"].as_str().unwrap_or(""),
+                    lesson["end"].as_str().unwrap_or(""),
+                    lesson["room"].as_str().unwrap_or("")
+                )
+            }
+            "pack" => {
+                let item = &value["item"];
+                let scope = item["scope"]["value"].as_str().unwrap_or("Всегда");
+                format!(
+                    "Рюкзак · {} · {scope}",
+                    item["label"].as_str().unwrap_or("")
+                )
+            }
+            "mark" => format!(
+                "{} · {} · {}",
+                if value["done"].as_bool().unwrap_or(true) {
+                    "Собрано"
+                } else {
+                    "Не собрано"
+                },
+                value["label"].as_str().unwrap_or(""),
+                value["date"].as_str().unwrap_or("")
+            ),
+            _ => format!("Урок по шаблону · {}", value["date"].as_str().unwrap_or("")),
+        };
+    }
     let mut details = Vec::new();
     for (key, label) in [
         ("title", ""),

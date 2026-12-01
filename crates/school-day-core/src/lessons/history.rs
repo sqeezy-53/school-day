@@ -7,6 +7,7 @@ pub enum Key {
     Lesson(RecordId),
     Task(RecordId),
     Day(NaiveDate),
+    Plan(RecordId),
 }
 
 enum Prior {
@@ -14,6 +15,7 @@ enum Prior {
     Lesson(RecordId, Option<Lesson>),
     Task(RecordId, Option<(usize, PendingHomework)>),
     Day(NaiveDate, Option<DayOptions>),
+    Plan(RecordId, Option<planner::Entry>),
 }
 
 pub struct Changes(Vec<Prior>);
@@ -68,6 +70,15 @@ impl Changes {
                 changes.push(Prior::Day(*day, old.days.get(day).copied()));
             }
         }
+        for id in old.planner.keys().chain(
+            new.planner
+                .keys()
+                .filter(|id| !old.planner.contains_key(*id)),
+        ) {
+            if old.planner.get(id) != new.planner.get(id) {
+                changes.push(Prior::Plan(*id, old.planner.get(id).cloned()));
+            }
+        }
         Self(changes)
     }
 
@@ -81,6 +92,7 @@ impl Changes {
                 Prior::Lesson(id, _) => Key::Lesson(*id),
                 Prior::Task(id, _) => Key::Task(*id),
                 Prior::Day(day, _) => Key::Day(*day),
+                Prior::Plan(id, _) => Key::Plan(*id),
             })
             .collect()
     }
@@ -100,6 +112,13 @@ impl Changes {
                     data.pending_homework.retain(|h| h.id != *id);
                     if let Some(h) = prior {
                         tasks.push(h);
+                    }
+                }
+                Prior::Plan(id, prior) => {
+                    if let Some(entry) = prior {
+                        data.planner.insert(*id, entry.clone());
+                    } else {
+                        data.planner.remove(id);
                     }
                 }
                 Prior::Day(date, prior) => match prior {

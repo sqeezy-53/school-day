@@ -13,6 +13,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (qaBuild) testApplicationId = "io.github.sqeezy53.schoolday.qa.instrumentation"
         applicationId = "io.github.sqeezy53.schoolday"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26

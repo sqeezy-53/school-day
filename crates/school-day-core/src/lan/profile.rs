@@ -11,6 +11,9 @@ use std::sync::Mutex;
 
 const IDENTITY: &str = "lan-identity.json";
 const PEER: &str = "lan-peer.json";
+const PEERS: &str = "lan-peers.json";
+const MAX_PEERS: usize = 16;
+const PEERS_LIMIT: usize = MAX_PEERS * 512;
 const STATE: &str = "lan-state.json";
 const HOLD: &str = "lan-write-hold";
 const SCHEDULE: &str = "lessons.json";
@@ -110,21 +113,52 @@ impl Profile {
         Ok(file)
     }
 
-    pub fn peer(&self) -> Result<Option<Peer>> {
-        let value = read(&self.root, PEER, META_LIMIT)?
+    fn legacy_peer(&self) -> Result<Option<Peer>> {
+        read(&self.root, PEER, META_LIMIT)?
             .map(|bytes| decode::<Peer>(&bytes))
-            .transpose()?;
-        if let Some(peer) = &value {
-            peer.validate(&self.identity)?;
+            .transpose()
+    }
+
+    pub fn peers(&self) -> Result<Vec<Peer>> {
+        let peers: Vec<Peer> = match read(&self.root, PEERS, PEERS_LIMIT)? {
+            Some(bytes) => decode(&bytes)?,
+            None => self.legacy_peer()?.into_iter().collect(),
+        };
+        if peers.len() > MAX_PEERS {
+            return Err(Error::InvalidMessage);
         }
-        Ok(value)
+        for (index, peer) in peers.iter().enumerate() {
+            peer.validate(&self.identity)?;
+            if peers[..index]
+                .iter()
+                .any(|other| other.same_identity(peer) || other.endpoint() != peer.endpoint())
+            {
+                return Err(Error::InvalidMessage);
+            }
+        }
+        Ok(peers)
+    }
+
+    pub fn peer(&self) -> Result<Option<Peer>> {
+        Ok(self.peers()?.into_iter().next())
     }
 
     pub fn invite(&self, address: std::net::SocketAddrV4) -> Result<Pairing> {
-        if self.peer()?.is_some() {
+        let peers = self.peers()?;
+        if peers.len() >= MAX_PEERS {
             return Err(Error::AlreadyPaired);
         }
-        Pairing::open(&self.identity, address)
+        if let Some(peer) = peers.first() {
+            let endpoint = peer.endpoint();
+            let mut offer = Pairing::open(
+                &self.identity,
+                std::net::SocketAddrV4::new(*endpoint.ip(), 0),
+            )?;
+            offer.use_sync_port(endpoint.port());
+            Ok(offer)
+        } else {
+            Pairing::open(&self.identity, address)
+        }
     }
 
     pub fn accept_pair(
@@ -134,9 +168,6 @@ impl Profile {
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
         let _lease = self.session()?;
-        if self.peer()?.is_some() {
-            return Err(Error::AlreadyPaired);
-        }
         offer.accept(&self.identity, cancel, confirm, |peer| self.trust(peer))
     }
 
@@ -158,24 +189,62 @@ impl Profile {
     fn trust(&self, peer: &Peer) -> Result<()> {
         let _lock = writer()?;
         peer.validate(&self.identity)?;
-        if self.peer()?.is_some() {
+        let mut peers = self.peers()?;
+        if peers.len() >= MAX_PEERS || peers.iter().any(|other| other.same_identity(peer)) {
             return Err(Error::AlreadyPaired);
         }
-        // A prior revocation may have removed trust just before deleting its receipt.
-        remove(&self.root, STATE)?;
-        remove(&self.root, HOLD)?;
-        store(&self.root, PEER, peer, META_LIMIT)
+        if peers
+            .iter()
+            .any(|other| other.endpoint() != peer.endpoint())
+        {
+            return Err(Error::InvalidAddress);
+        }
+        if self.hold_owner()? == Some(peer.id()) {
+            return Err(Error::ExchangePending);
+        }
+        remove(&self.root, &self.state_name(peer.id())?)?;
+        if self.legacy_peer()?.is_none() && !self.root.join(PEERS).try_exists()? {
+            return store(&self.root, PEER, peer, META_LIMIT);
+        }
+        peers.push(peer.clone());
+        store(&self.root, PEERS, &peers, PEERS_LIMIT)
     }
 
     pub fn revoke(&self) -> Result<()> {
+        if let Some(peer) = self.peer()? {
+            self.revoke_peer(peer.id())?;
+        }
+        Ok(())
+    }
+
+    pub fn revoke_peer(&self, id: RecordId) -> Result<()> {
         let _lease = self.session()?;
         let _lock = writer()?;
-        if let Some(peer) = self.peer()? {
-            let mut state = self.state(&peer)?;
-            self.apply_decision(&mut state)?;
-            remove(&self.root, PEER)?;
-            remove(&self.root, STATE)?;
+        let mut peers = self.peers()?;
+        let peer = peers
+            .iter()
+            .find(|peer| peer.id() == id)
+            .ok_or(Error::UntrustedDevice)?;
+        let mut state = self.state(peer)?;
+        let owns_hold = self.hold_owner()? == Some(id);
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.commit && !pending.applied)
+            && !owns_hold
+        {
+            return Err(Error::InvalidMessage);
+        }
+        self.apply_decision(&mut state)?;
+        peers.retain(|peer| peer.id() != id);
+        store(&self.root, PEERS, &peers, PEERS_LIMIT)?;
+        if owns_hold {
             remove(&self.root, HOLD)?;
+        }
+        let state_file = self.state_name(id)?;
+        remove(&self.root, &state_file)?;
+        if state_file == STATE {
+            remove(&self.root, PEER)?;
         }
         Ok(())
     }
@@ -183,18 +252,45 @@ impl Profile {
     pub fn change_address(&self, ip: std::net::Ipv4Addr) -> Result<()> {
         let _lease = self.session()?;
         let _lock = writer()?;
-        let mut peer = self.peer()?.ok_or(Error::UntrustedDevice)?;
-        peer.set_address(ip)?;
-        // The address is a route to the existing peer, never a change to its key.
-        store(&self.root, PEER, &peer, META_LIMIT)
+        let mut peers = self.peers()?;
+        if peers.is_empty() {
+            return Err(Error::UntrustedDevice);
+        }
+        for peer in &mut peers {
+            peer.set_address(ip)?;
+        }
+        store(&self.root, PEERS, &peers, PEERS_LIMIT)
     }
 
     pub fn last_sync(&self) -> Result<Option<i64>> {
-        self.peer()?
-            .as_ref()
-            .map(|peer| self.state(peer).map(|state| state.last_sync))
-            .transpose()
-            .map(Option::flatten)
+        let mut latest = None;
+        for peer in self.peers()? {
+            latest = latest.max(self.state(&peer)?.last_sync);
+        }
+        Ok(latest)
+    }
+
+    fn state_name(&self, id: RecordId) -> Result<String> {
+        Ok(if self.legacy_peer()?.is_some_and(|peer| peer.id() == id) {
+            STATE.to_owned()
+        } else {
+            format!("lan-state-{id}.json")
+        })
+    }
+
+    fn hold_owner(&self) -> Result<Option<RecordId>> {
+        match read(&self.root, HOLD, 128)? {
+            None => Ok(None),
+            Some(bytes) if bytes.is_empty() => Ok(self.legacy_peer()?.map(|peer| peer.id())),
+            Some(bytes) => decode(&bytes).map(Some),
+        }
+    }
+
+    pub(crate) fn check_hold(&self, id: RecordId) -> Result<()> {
+        if self.hold_owner()?.is_some_and(|owner| owner != id) {
+            return Err(Error::ExchangePending);
+        }
+        Ok(())
     }
 
     pub fn needs_sync(&self) -> Result<bool> {
@@ -213,7 +309,7 @@ impl Profile {
 
     pub(crate) fn state(&self, peer: &Peer) -> Result<State> {
         peer.validate(&self.identity)?;
-        let Some(bytes) = read(&self.root, STATE, STATE_LIMIT)? else {
+        let Some(bytes) = read(&self.root, &self.state_name(peer.id())?, STATE_LIMIT)? else {
             return Ok(State {
                 peer: peer.id(),
                 checkpoint: None,
@@ -257,6 +353,7 @@ impl Profile {
         expected: &SchoolData,
     ) -> Result<()> {
         let _lock = writer()?;
+        self.check_hold(state.peer)?;
         if state.pending.is_some() {
             return Err(Error::ExchangePending);
         }
@@ -270,7 +367,7 @@ impl Profile {
         if state.checkpoint.is_none() || before != next {
             write(&path, &format!("before-sync-{id}.json"), &before, MAX_BYTES)?;
         }
-        write(&self.root, HOLD, b"", 0)?;
+        store(&self.root, HOLD, &state.peer, 128)?;
         state.pending = Some(Pending {
             id,
             commit: false,
@@ -357,7 +454,12 @@ impl Profile {
     }
 
     fn save(&self, state: &State) -> Result<()> {
-        store(&self.root, STATE, state, STATE_LIMIT)
+        store(
+            &self.root,
+            &self.state_name(state.peer)?,
+            state,
+            STATE_LIMIT,
+        )
     }
 }
 
@@ -367,14 +469,17 @@ pub fn recover(dir: &Path) -> Result<()> {
     if !dir.join(HOLD).try_exists()? {
         return Ok(());
     }
-    if !dir.join(STATE).try_exists()? {
-        let _lock = writer()?;
-        return remove(dir, HOLD);
-    }
     let profile = Profile::open(dir)?;
     let _lease = profile.session()?;
     let _lock = writer()?;
-    let peer = profile.peer()?.ok_or(Error::UntrustedDevice)?;
+    let owner = profile.hold_owner()?;
+    let Some(peer) = profile
+        .peers()?
+        .into_iter()
+        .find(|peer| Some(peer.id()) == owner)
+    else {
+        return remove(dir, HOLD);
+    };
     let mut state = profile.state(&peer)?;
     profile.apply_decision(&mut state)?;
     if state.pending.as_ref().is_none_or(|pending| pending.applied) {

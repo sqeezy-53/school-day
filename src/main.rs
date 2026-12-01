@@ -4,6 +4,7 @@ mod bells;
 mod forms;
 mod homework;
 mod lessons;
+mod planner;
 mod renderer;
 mod schedule;
 mod search;
@@ -90,6 +91,13 @@ fn build_window(app: &adw::Application) {
         .height_request(320)
         .content(&stack)
         .build();
+    let animated = startup::show(&stack);
+    if !animated {
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        stack.add_named(&spinner, Some("loading"));
+    }
+    window.present();
     gtk::glib::spawn_future_local(async move {
         let locked = gtk::gio::spawn_blocking(|| {
             let guard = storage::lock_data()?;
@@ -107,10 +115,6 @@ fn build_window(app: &adw::Application) {
         if let Ok(config) = &config {
             settings::apply_color_scheme(config);
             settings::set_display(config.display);
-        }
-        let animated = startup::show(&stack);
-        if animated {
-            window.present();
         }
         let weak = window.downgrade();
         drop(window);
@@ -134,7 +138,10 @@ fn build_window(app: &adw::Application) {
         let workspace = build_workspace(&window, guard, config, schedule, sync_error);
         stack.add_named(&workspace, Some(startup::WORKSPACE));
         if !animated {
-            window.present();
+            stack.set_visible_child_name(startup::WORKSPACE);
+            if let Some(loading) = stack.child_by_name("loading") {
+                stack.remove(&loading);
+            }
         }
     });
 }

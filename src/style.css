@@ -116,7 +116,7 @@ entry:focus-within { border-color: alpha(@window_fg_color, 0.55); }
 .panel.dense { padding-top: 2px; padding-bottom: 2px; }
 
 .schedule-lesson { border: none; padding: 14px 0; }
-.schedule-lesson .lesson-time { font-feature-settings: "tnum"; padding: 0 1px; }
+.schedule-lesson .lesson-time { font-feature-settings: "tnum"; padding: 1px 3px; }
 .schedule-lesson.dense { padding: 5px 0; }
 .schedule-lesson .lesson-details > .muted { font-size: 0.93em; }
 .schedule-lesson .lesson-title { font-size: 15px; font-weight: 600; }

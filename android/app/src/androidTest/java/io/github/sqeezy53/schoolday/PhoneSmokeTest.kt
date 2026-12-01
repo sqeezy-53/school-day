@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
+
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -68,7 +69,7 @@ class PhoneSmokeTest {
         if (ui.onAllNodesWithText("Пропустить").fetchSemanticsNodes().isNotEmpty())
             click("Пропустить")
         val marker = System.currentTimeMillis().toString().takeLast(5)
-        ui.onNodeWithText("Школьный день").assertExists()
+        ui.onNodeWithText("Расписание").assertExists()
         assertTrue(
             ui.activity.getDrawable(R.mipmap.ic_launcher)
                 is android.graphics.drawable.AdaptiveIconDrawable
@@ -125,12 +126,14 @@ class PhoneSmokeTest {
                 model.view!!.list("tasks").any { it.getString("id") == pending.getString("id") }
         }
         click("Настройки")
+        click("Оформление")
         if (model.dark) click("Тёмная тема")
         ui.waitUntil(10000) { !model.dark }
         screenshot("Settings")
         click("Тёмная тема")
         ui.waitUntil(10000) { model.dark }
         screenshot("Settings-Dark")
+        click("Данные")
         ui.onNodeWithText("Создать резервную копию", useUnmergedTree = true).performScrollTo()
         click("Создать резервную копию")
         ui.waitUntil(10000) { !model.busy && model.message == "Резервная копия создана" }

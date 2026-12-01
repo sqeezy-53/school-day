@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::forms::{HOMEWORK_LIMIT, SUBJECT_LIMIT, length_error};
 
 mod history;
+pub mod planner;
 pub mod sync;
 pub use history::{Changes, Key, conflicts};
 
@@ -47,6 +48,8 @@ pub struct SchoolData {
     pending_homework: Vec<PendingHomework>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     days: BTreeMap<NaiveDate, DayOptions>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    planner: BTreeMap<RecordId, planner::Entry>,
 }
 
 impl Default for SchoolData {
@@ -57,6 +60,7 @@ impl Default for SchoolData {
             lessons: Vec::new(),
             pending_homework: Vec::new(),
             days: BTreeMap::new(),
+            planner: BTreeMap::new(),
         }
     }
 }
@@ -478,6 +482,7 @@ impl SchoolData {
         if let Some(bells) = &data.bells {
             bells.slots()?;
         }
+        data.validate_planner()?;
         data.format_version = FORMAT_VERSION;
         Ok((data, legacy))
     }
@@ -691,7 +696,9 @@ impl Lessons {
             .iter()
             .position(|lesson| lesson.id == id)
             .ok_or("Урок уже удалён")?;
-        let removed = RemovedItem::Lesson(data.lessons.remove(index));
+        let lesson = data.lessons.remove(index);
+        data.cancel_occurrence_for(&lesson);
+        let removed = RemovedItem::Lesson(lesson);
         self.replace(data)?;
         Ok(Removed(removed))
     }
@@ -708,6 +715,7 @@ impl Lessons {
                     return Err("Урок уже восстановлен".into());
                 }
                 check_slot(&data.lessons, lesson)?;
+                data.suppress_occurrence(lesson.id, false);
                 data.lessons.push(lesson.clone());
                 data.lessons
                     .sort_by_key(|lesson| (lesson.date, lesson.time));

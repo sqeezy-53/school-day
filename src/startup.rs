@@ -77,21 +77,19 @@ pub fn show(stack: &gtk::Stack) -> bool {
             return glib::ControlFlow::Break;
         }
         if title.opacity() < 1.0 {
-            let book = phase(elapsed, 0.0, 300.0);
+            let book = phase(elapsed, 0.0, 160.0);
             if logo.opacity() != book {
                 logo.set_opacity(book);
                 logo.queue_draw();
             }
-            title.set_opacity(phase(elapsed, 250.0, 300.0));
+            title.set_opacity(phase(elapsed, 60.0, 140.0));
         }
-        if elapsed >= 800.0
-            && let Some(workspace) = workspace
-        {
+        if let Some(workspace) = workspace {
             let start = exit.get().unwrap_or_else(|| {
                 exit.set(Some(now));
                 now
             });
-            let fade = ((now - start) as f64 / 150_000.0).clamp(0.0, 1.0);
+            let fade = ((now - start) as f64 / 90_000.0).clamp(0.0, 1.0);
             if fade >= 1.0 {
                 workspace.set_opacity(0.12);
                 stack.set_visible_child(&workspace);
@@ -99,7 +97,7 @@ pub fn show(stack: &gtk::Stack) -> bool {
                 workspace.add_tick_callback(move |workspace, clock| {
                     let elapsed = (clock.frame_time() - now) as f64 / 1000.0;
                     let fade = if animations_enabled(workspace) {
-                        phase(elapsed, 0.0, 150.0)
+                        phase(elapsed, 0.0, 100.0)
                     } else {
                         1.0
                     };
