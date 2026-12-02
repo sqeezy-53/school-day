@@ -3,7 +3,7 @@ use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::bells::Bell;
+use crate::bells::suggested_time;
 use crate::forms::{self, HOMEWORK_LIMIT, ROOM_LIMIT, SUBJECT_LIMIT};
 use crate::lessons::{
     DayOptions, HomeworkId, Lesson, LessonOptions, LessonWork, Lessons, MAX_SHORT_MINUTES,
@@ -106,9 +106,6 @@ pub fn schedule_page(
     date_controls.append(&today);
     toolbar.append(&date_controls);
     let day = day_options_button(&lessons, &calendar, &list, status, undo);
-    if lessons.is_practice() {
-        toolbar.append(&day);
-    }
     let add = primary("Добавить урок");
     Anchor::AddLesson.mark(&add);
     let (items, calendar_for_add, status_for_add, weak_list) = (
@@ -133,14 +130,12 @@ pub fn schedule_page(
     toolbar.append(&add);
     let actions = column(8);
     actions.append(&toolbar);
-    if !lessons.is_practice() {
-        let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        chips.append(&day);
-        for button in crate::planner::buttons(&lessons, &calendar, status) {
-            chips.append(&button);
-        }
-        actions.append(&chips);
+    let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    chips.append(&day);
+    for button in crate::planner::buttons(&lessons, &calendar, status) {
+        chips.append(&button);
     }
+    actions.append(&chips);
     page.append(&actions);
     page.append(&list.content);
 
@@ -807,9 +802,6 @@ fn render_lessons(
             let button = gtk::Button::from_icon_name(icon);
             button.add_css_class("flat");
             button.set_tooltip_text(Some(label));
-            if editing {
-                Anchor::EditLesson.mark(&button);
-            }
             button.set_valign(gtk::Align::Center);
             if editing && focus_time == Some(lesson.time) {
                 focus = Some(button.clone());
@@ -977,56 +969,6 @@ fn time_spin(maximum: u32, step: f64, label: &str) -> (gtk::SpinButton, Rc<Cell<
     (spin, invalid)
 }
 
-fn suggested_bell(day: &[Lesson], bells: &[Bell]) -> Option<usize> {
-    let last_end = day.last().map(|lesson| lesson.end);
-    bells
-        .iter()
-        .position(|bell| last_end.is_none_or(|end| bell.start >= end))
-        .or_else(|| {
-            bells.iter().position(|bell| {
-                !day.iter()
-                    .any(|lesson| lesson.time < bell.end && bell.start < lesson.end)
-            })
-        })
-}
-
-fn suggested_time(
-    day: &[Lesson],
-    bells: &[Bell],
-    minutes: i64,
-) -> (Option<usize>, NaiveTime, NaiveTime) {
-    if let Some(index) = suggested_bell(day, bells) {
-        return (Some(index), bells[index].start, bells[index].end);
-    }
-    let duration = chrono::Duration::minutes(minutes);
-    let end_for = |start: NaiveTime| {
-        let (end, overflow) = start.overflowing_add_signed(duration);
-        (overflow == 0).then_some(end)
-    };
-    if let Some(last_end) = day.last().map(|lesson| lesson.end) {
-        let (start, overflow) = last_end.overflowing_add_signed(chrono::Duration::minutes(10));
-        if overflow == 0
-            && let Some(end) = end_for(start)
-        {
-            return (None, start, end);
-        }
-    }
-    for mut start in [bells[0].start, NaiveTime::MIN] {
-        for lesson in day {
-            if let Some(end) = end_for(start)
-                && end <= lesson.time
-            {
-                return (None, start, end);
-            }
-            start = start.max(lesson.end);
-        }
-        if let Some(end) = end_for(start) {
-            return (None, start, end);
-        }
-    }
-    (None, bells[0].start, bells[0].end)
-}
-
 fn on_add_lesson(
     status: &gtk::Label,
     lessons: &Lessons,
@@ -1077,7 +1019,7 @@ fn on_add_lesson(
             lesson.end,
         )
     } else {
-        suggested_time(&lessons.on_date(date), &bells, lesson_minutes)
+        suggested_time(&lessons.on_date(date), &bells, config.lesson_minutes)
     };
     let root = column(0);
     let header = adw::HeaderBar::new();
@@ -1345,7 +1287,7 @@ fn on_add_lesson(
             let (slot, from, to) = suggested_time(
                 &items.on_date(selected_date(calendar)),
                 &bells,
-                lesson_minutes,
+                config.lesson_minutes,
             );
             syncing.set(true);
             number.set_selected(slot.map_or(0, |index| index as u32 + 1));

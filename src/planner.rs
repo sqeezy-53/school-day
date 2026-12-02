@@ -15,6 +15,7 @@ pub fn refresh(items: &Lessons, status: &gtk::Label) {
 pub fn buttons(items: &Lessons, calendar: &gtk::Calendar, status: &gtk::Label) -> [gtk::Button; 2] {
     let week_button = gtk::Button::with_label("Неделя");
     let backpack_button = gtk::Button::with_label("Рюкзак");
+    crate::tutorial::Anchor::Backpack.mark(&backpack_button);
     let planner = Planner {
         items: items.clone(),
         calendar: calendar.downgrade(),

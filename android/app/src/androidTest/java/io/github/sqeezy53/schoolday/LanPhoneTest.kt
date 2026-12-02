@@ -80,11 +80,13 @@ class LanPhoneTest {
         openSync()
         ui.waitUntil(10_000) { !model.busy }
         if (model.lanPaired) {
+            click("Параметры обмена")
             click("Отключить устройство")
             click("Отключить")
             ui.waitUntil(10_000) { !model.busy && !model.lanPaired }
         }
 
+        click("Ввести код вручную")
         ui.onNode((hasText("Код сопряжения") or hasAnyDescendant(hasText("Код сопряжения")))
             and hasSetTextAction(), useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString(code)) }

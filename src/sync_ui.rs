@@ -30,15 +30,33 @@ pub fn populate(
     status: &gtk::Label,
     host: &Host,
 ) {
+    let connect = adw::ActionRow::builder()
+        .title("Подключить телефон")
+        .subtitle("Показать QR-код")
+        .activatable(true)
+        .build();
+    connect.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    group.add(&connect);
+    let open = adw::ActionRow::builder()
+        .title("Устройства")
+        .subtitle("Посмотреть подключения или запустить обмен")
+        .activatable(true)
+        .build();
+    open.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    group.add(&open);
+    let advanced = adw::ExpanderRow::builder()
+        .title("Параметры обмена")
+        .build();
+    group.add(&advanced);
     let modes = gtk::StringList::new(&["Автоматическая", "Вручную", "Отключена"]);
     let mode = adw::ComboRow::builder()
         .title("Режим синхронизации")
-        .subtitle("После первого обмена включите автоматический режим на обоих устройствах")
+        .subtitle("Для автоматического обмена выберите этот режим и на телефоне")
         .model(&modes)
         .selected(host.mode().index())
         .build();
     mode.set_widget_name("sync-mode");
-    group.add(&mode);
+    advanced.add_row(&mode);
 
     let background = adw::SwitchRow::builder()
         .title("Работать при закрытом окне")
@@ -47,7 +65,7 @@ pub fn populate(
         .sensitive(host.mode() == Mode::Automatic)
         .build();
     if Host::background_available() {
-        group.add(&background);
+        advanced.add_row(&background);
         let quit = adw::ActionRow::builder()
             .title("Завершить работу")
             .activatable(true)
@@ -62,7 +80,7 @@ pub fn populate(
                 app.quit();
             }
         });
-        group.add(&quit);
+        advanced.add_row(&quit);
     }
     let background_ref = background.downgrade();
     let config = host.clone();
@@ -97,26 +115,20 @@ pub fn populate(
             }
         }
     });
-    let open = adw::ActionRow::builder()
-        .title("Устройства")
-        .subtitle("Сопряжение, статус и ручной обмен")
-        .activatable(true)
-        .build();
-    open.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    group.add(&open);
     let state = text("", "muted");
     host.bind_status(&state);
     group.add(&state);
-    let items = lessons.clone();
-    let status = status.downgrade();
-    let host = host.clone();
-    open.connect_activated(move |row| {
-        if let (Some(window), Some(status)) =
-            (row.root().and_downcast::<gtk::Window>(), status.upgrade())
-        {
-            device_dialog(&window, items.clone(), &status, host.clone());
-        }
-    });
+    for (row, show_qr) in [(connect, true), (open, false)] {
+        let items = lessons.clone();
+        let (status, host) = (status.downgrade(), host.clone());
+        row.connect_activated(move |row| {
+            if let (Some(window), Some(status)) =
+                (row.root().and_downcast::<gtk::Window>(), status.upgrade())
+            {
+                device_dialog(&window, items.clone(), &status, host.clone(), show_qr);
+            }
+        });
+    }
 }
 
 fn device_dialog(
@@ -124,10 +136,11 @@ fn device_dialog(
     items: crate::lessons::Lessons,
     status: &gtk::Label,
     host: Host,
+    show_qr: bool,
 ) {
     let dialog = adw::Dialog::builder()
         .title("Синхронизация")
-        .content_width(460)
+        .content_width(580)
         .content_height(250)
         .build();
     let body = column(12);
@@ -180,7 +193,7 @@ fn device_dialog(
     ));
     let network = gtk::Expander::new(Some("Параметры сети"));
     network.set_child(Some(&adapter_settings));
-    let pair = primary("Подключить устройство");
+    let pair = gtk::Button::with_label("Подключить устройство");
     let exchange = primary("Синхронизировать");
     exchange.set_sensitive(host.mode() != Mode::Off);
     let device_names = gtk::StringList::new(&[]);
@@ -189,10 +202,14 @@ fn device_dialog(
     let device_ids = Rc::new(std::cell::RefCell::new(Vec::<RecordId>::new()));
     let revoke = gtk::Button::with_label("Отключить устройство");
     revoke.add_css_class("flat");
-    controls.append(&pair);
     controls.append(&exchange);
-    controls.append(&devices);
-    controls.append(&revoke);
+    controls.append(&pair);
+    let manage = gtk::Expander::new(Some("Управление устройствами"));
+    let management = column(6);
+    management.append(&devices);
+    management.append(&revoke);
+    manage.set_child(Some(&management));
+    controls.append(&manage);
     controls.append(&network);
     controls.set_sensitive(false);
     let active = Rc::new(std::cell::RefCell::new(None::<Cancel>));
@@ -205,6 +222,7 @@ fn device_dialog(
             revoke.downgrade(),
             info.downgrade(),
         );
+        let manage = manage.downgrade();
         let (devices, ids) = (devices.downgrade(), device_ids.clone());
         move |peers: Vec<RecordId>, timestamp: Option<i64>| {
             let (Some(pair), Some(change_address), Some(exchange), Some(revoke), Some(info)) = (
@@ -218,6 +236,14 @@ fn device_dialog(
             };
             let paired = !peers.is_empty();
             pair.set_visible(peers.len() < 16);
+            if paired {
+                pair.remove_css_class("suggested-action");
+            } else {
+                pair.add_css_class("suggested-action");
+            }
+            if let Some(manage) = manage.upgrade() {
+                manage.set_visible(paired);
+            }
             let labels: Vec<_> = peers
                 .iter()
                 .map(|id| {
@@ -257,43 +283,17 @@ fn device_dialog(
                     ids.borrow().len()
                 )
             } else {
-                "Подключите телефон в той же локальной сети.".into()
+                "Подключите телефон к той же сети, что и компьютер.".into()
             });
         }
     };
     let draw_state = Rc::new(draw_state);
     let dir = storage::data_dir();
     let profile_dir = dir.clone();
-    let draw_initial = draw_state.clone();
-    let weak_controls = controls.downgrade();
-    gtk::glib::spawn_future_local(async move {
-        let result = gtk::gio::spawn_blocking(move || {
-            let profile = Profile::open(&profile_dir).map_err(|err| err.to_string())?;
-            Ok::<_, String>((
-                profile
-                    .peers()
-                    .map_err(|err| err.to_string())?
-                    .iter()
-                    .map(|peer| peer.id())
-                    .collect(),
-                profile.last_sync().map_err(|err| err.to_string())?,
-            ))
-        })
-        .await;
-        if let Some(controls) = weak_controls.upgrade() {
-            match result {
-                Ok(Ok((devices, last))) => {
-                    draw_initial(devices, last);
-                    controls.set_sensitive(true);
-                }
-                Ok(Err(problem)) => info.set_text(&problem),
-                Err(_) => info.set_text("Не удалось открыть настройки синхронизации."),
-            }
-        }
-    });
 
     let launch = {
         let active = active.clone();
+        let draw_state = draw_state.clone();
         let status = status.downgrade();
         let dialog = dialog.downgrade();
         let controls = controls.downgrade();
@@ -303,7 +303,11 @@ fn device_dialog(
             let (Some(controls), Some(stage)) = (controls.upgrade(), stage.upgrade()) else {
                 return;
             };
+            if active.borrow().is_some() {
+                return;
+            }
             let sync = matches!(action, Action::Sync);
+            let pairing = matches!(action, Action::Pair(_));
             if sync && WRITING_SYNC.swap(true, Ordering::AcqRel) {
                 return;
             }
@@ -311,9 +315,15 @@ fn device_dialog(
             let cancel = Cancel::default();
             *active.borrow_mut() = Some(cancel.clone());
             controls.set_sensitive(false);
+            controls.set_visible(!pairing);
             clear(&stage);
-            stage.append(&text("Ожидаем подключение…", "section"));
-            let abort = gtk::Button::with_label("Отменить обмен");
+            let (waiting, cancel_label) = if pairing {
+                ("Готовим QR-код…", "Отменить подключение")
+            } else {
+                ("Ожидаем подключение…", "Отменить обмен")
+            };
+            stage.append(&text(waiting, "section"));
+            let abort = gtk::Button::with_label(cancel_label);
             stage.append(&abort);
             let stop = cancel.clone();
             abort.connect_clicked(move |button| {
@@ -348,6 +358,8 @@ fn device_dialog(
                             dialog.set_content_height(445);
                         }
                         if let Some(stage) = stage.as_ref() {
+                            clear(stage);
+                            stage.append(&abort);
                             show_invite(stage, &code);
                         }
                     }
@@ -359,6 +371,10 @@ fn device_dialog(
                             clear(stage);
                             stage.append(&text("Сравните код с телефоном", "settings-title"));
                             stage.append(&text(&code, "title-2"));
+                            stage.append(&text(
+                                "Подтвердите совпадение на обоих устройствах.",
+                                "muted",
+                            ));
                             answer_buttons(stage, answer, true, false, "Код совпадает");
                         }
                     }
@@ -396,6 +412,7 @@ fn device_dialog(
                             stage.append(&text(&message, "section"));
                         }
                         if let Some(controls) = controls.upgrade() {
+                            controls.set_visible(true);
                             controls.set_sensitive(true);
                         }
                         if let Some(label) = status.upgrade() {
@@ -405,12 +422,22 @@ fn device_dialog(
                     }
                     Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Disconnected) => {
+                        active.borrow_mut().take();
                         host.resume();
+                        let message = "Обмен не завершён. Проверьте расписание после перезапуска.";
+                        if let Some(dialog) = window.upgrade() {
+                            dialog.set_content_height(250);
+                        }
+                        if let Some(stage) = stage.as_ref() {
+                            clear(stage);
+                            stage.append(&text(message, "section"));
+                        }
+                        if let Some(controls) = controls.upgrade() {
+                            controls.set_visible(true);
+                            controls.set_sensitive(true);
+                        }
                         if let Some(label) = status.upgrade() {
-                            notify(
-                                &label,
-                                "Обмен не завершён. Проверьте расписание после перезапуска.",
-                            );
+                            notify(&label, message);
                         }
                         return gtk::glib::ControlFlow::Break;
                     }
@@ -420,6 +447,43 @@ fn device_dialog(
         }
     };
     let launch = Rc::new(launch);
+    let start = launch.clone();
+    let address_for_qr = address.text().trim().to_owned();
+    let draw_initial = draw_state;
+    let weak_controls = controls.downgrade();
+    let pair_for_qr = pair.downgrade();
+    let closed = Rc::new(std::cell::Cell::new(false));
+    let load_closed = closed.clone();
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(move || {
+            let profile = Profile::open(&profile_dir).map_err(|err| err.to_string())?;
+            Ok::<_, String>((
+                profile
+                    .peers()
+                    .map_err(|err| err.to_string())?
+                    .iter()
+                    .map(|peer| peer.id())
+                    .collect(),
+                profile.last_sync().map_err(|err| err.to_string())?,
+            ))
+        })
+        .await;
+        if !load_closed.get()
+            && let Some(controls) = weak_controls.upgrade()
+        {
+            match result {
+                Ok(Ok((devices, last))) => {
+                    draw_initial(devices, last);
+                    controls.set_sensitive(true);
+                    if show_qr && pair_for_qr.upgrade().is_some_and(|pair| pair.is_visible()) {
+                        start(Action::Pair(address_for_qr));
+                    }
+                }
+                Ok(Err(problem)) => info.set_text(&problem),
+                Err(_) => info.set_text("Не удалось открыть настройки синхронизации."),
+            }
+        }
+    });
     let start = launch.clone();
     let pair_address = address.downgrade();
     pair.connect_clicked(move |_| {
@@ -457,6 +521,7 @@ fn device_dialog(
         }
     });
     dialog.connect_closed(move |_| {
+        closed.set(true);
         if let Some(cancel) = active.borrow().as_ref() {
             cancel.stop();
         }
@@ -479,17 +544,19 @@ fn run(root: &std::path::Path, action: Action, tx: &Sender<Event>, cancel: &Canc
                 let ip = address
                     .parse()
                     .map_err(|_| "Укажите локальный IPv4-адрес компьютера")?;
-                let offer = profile
-                    .invite(SocketAddrV4::new(ip, 0))
-                    .map_err(|error| error.to_string())?;
-                let _ = tx.send(Event::Invite(offer.invitation().encode()));
-                profile
-                    .accept_pair(offer, cancel.clone(), |code| {
-                        let (answer, reply) = mpsc::channel();
-                        tx.send(Event::PairCode(code.to_owned(), answer)).is_ok()
-                            && wait(reply, cancel).unwrap_or(false)
-                    })
-                    .map(|()| "Устройство подключено".to_owned())
+                after_listener_stops(cancel, || {
+                    profile.offer_pair(
+                        SocketAddrV4::new(ip, 0),
+                        cancel.clone(),
+                        |offer| tx.send(Event::Invite(offer.encode())).is_ok(),
+                        |code| {
+                            let (answer, reply) = mpsc::channel();
+                            tx.send(Event::PairCode(code.to_owned(), answer)).is_ok()
+                                && wait(reply, cancel).unwrap_or(false)
+                        },
+                    )
+                })
+                .map(|()| "Устройство подключено".to_owned())
             }
             Action::Sync => {
                 let peer = profile
@@ -560,7 +627,7 @@ fn after_listener_stops(
             return Err(Error::Cancelled);
         }
         match operation() {
-            Err(Error::ExchangePending) if std::time::Instant::now() < until => {
+            Err(Error::SessionBusy) if std::time::Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(70));
             }
             result => return result,
@@ -585,7 +652,7 @@ fn show_invite(stage: &gtk::Box, code: &str) {
         return;
     };
     stage.append(&text(
-        "Отсканируйте QR-код в School Day на телефоне. Код действует две минуты.",
+        "На телефоне откройте «Синхронизация» и нажмите «Сканировать QR».",
         "section",
     ));
     let view = gtk::DrawingArea::builder()
@@ -615,6 +682,7 @@ fn show_invite(stage: &gtk::Box, code: &str) {
         let _ = cr.fill();
     });
     stage.append(&view);
+    stage.append(&text("Код действует 2 минуты.", "muted"));
     let manual = gtk::Expander::new(Some("Показать код для ручного ввода"));
     let field = text(code, "section");
     field.set_selectable(true);

@@ -34,13 +34,14 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 
 @Composable
-internal fun StartupScene(ready: Boolean, content: @Composable () -> Unit) {
+internal fun StartupScene(ready: Boolean, animate: Boolean, content: @Composable () -> Unit) {
     val elapsed = remember { Animatable(0f) }
-    val workspaceAlpha = remember { Animatable(0f) }
-    var showWorkspace by remember { mutableStateOf(false) }
+    val workspaceAlpha = remember { Animatable(if (animate) 0f else 1f) }
+    var showWorkspace by remember { mutableStateOf(!animate) }
     val dataReady by rememberUpdatedState(ready)
 
     LaunchedEffect(Unit) {
+        if (!animate) return@LaunchedEffect
         elapsed.animateTo(800f, tween(800, easing = LinearEasing))
         snapshotFlow { dataReady }.first { it }
         elapsed.animateTo(950f, tween(150, easing = LinearEasing))
@@ -49,8 +50,8 @@ internal fun StartupScene(ready: Boolean, content: @Composable () -> Unit) {
         workspaceAlpha.animateTo(1f, tween(150))
     }
 
-    val startingColor = colorResource(R.color.school_day_launch_background)
     val surface = MaterialTheme.colorScheme.surface
+    val startingColor = if (animate) colorResource(R.color.school_day_launch_background) else surface
     val background by remember(startingColor, surface) {
         derivedStateOf {
             if (startingColor == surface) surface

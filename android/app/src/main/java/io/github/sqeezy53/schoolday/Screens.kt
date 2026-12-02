@@ -1,27 +1,31 @@
 package io.github.sqeezy53.schoolday
 
+import android.animation.ValueAnimator
 import android.os.Build
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
@@ -29,17 +33,41 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 import org.json.JSONObject
 
-private val russian = Locale.forLanguageTag("ru")
 private val dateFormat = DateTimeFormatter.ofPattern("d MMMM", russian)
 
 internal fun displayDate(date: String): String = LocalDate.parse(date).format(dateFormat)
+
+internal val moduleShape = RoundedCornerShape(20.dp)
+
+@Composable
+internal fun Modifier.fastPopupEntrance(): Modifier {
+    val progress = remember { Animatable(if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f) }
+    LaunchedEffect(progress) {
+        if (progress.value < 1f) progress.animateTo(1f, tween(125, easing = LinearOutSlowInEasing))
+    }
+    return graphicsLayer {
+        val amount = progress.value
+        alpha = 0.88f + 0.12f * amount
+        scaleX = 0.98f + 0.02f * amount
+        scaleY = scaleX
+    }
+}
+
+@Composable
+internal fun ModuleCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = moduleShape,
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        content = content,
+    )
+}
 
 @Composable
 internal fun Modifier.guideOutline(shape: Shape): Modifier =
@@ -51,22 +79,30 @@ internal fun SchoolIcon(res: Int, label: String?, modifier: Modifier = Modifier)
 }
 
 @Composable
-internal fun SchoolHeader(title: String, back: (() -> Unit)?, backpack: (() -> Unit)?) {
+internal fun SchoolHeader(
+    title: String,
+    back: (() -> Unit)?,
+    backpack: (() -> Unit)?,
+    highlightBackpack: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(colors.surface)) {
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Color(0xFF173728)))
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
         Row(
-            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)).padding(horizontal = 16.dp, vertical = 10.dp)
-                .heightIn(min = 45.dp),
+            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp, vertical = 10.dp).heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (back != null) IconButton(onClick = back) { SchoolIcon(R.drawable.ic_back, "Назад") }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             if (backpack != null) {
-                Button(onClick = backpack, shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-                    SchoolIcon(R.drawable.ic_backpack, null, Modifier.size(22.dp))
+                OutlinedButton(onClick = backpack, shape = moduleShape,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                        .then(if (highlightBackpack) Modifier.guideOutline(moduleShape) else Modifier),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    SchoolIcon(R.drawable.ic_backpack, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Рюкзак")
                 }
@@ -75,57 +111,88 @@ internal fun SchoolHeader(title: String, back: (() -> Unit)?, backpack: (() -> U
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DateButton(date: String, onDate: (String) -> Unit) {
+internal fun DateButton(
+    date: String,
+    onDate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false,
+    outlined: Boolean = false,
+) {
     var open by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) {
-        SchoolIcon(R.drawable.ic_calendar, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(displayDate(date))
+    val label: @Composable RowScope.() -> Unit = {
+        if (outlined) {
+            SchoolIcon(R.drawable.ic_calendar, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        AnimatedContent(
+            targetState = date,
+            transitionSpec = { fadeIn(tween(190)) togetherWith fadeOut(tween(110)) },
+            contentAlignment = Alignment.Center,
+            label = "Дата",
+        ) { shown ->
+            Text(displayDate(shown), style = if (prominent) MaterialTheme.typography.headlineSmall
+                else MaterialTheme.typography.titleMedium)
+        }
     }
-    if (open) {
-        val selected = LocalDate.parse(date).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-        val state =
-            rememberDatePickerState(
-                initialSelectedDateMillis = selected,
-                initialDisplayedMonthMillis = selected,
-            )
-        DatePickerDialog(
-            onDismissRequest = { open = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        state.selectedDateMillis?.let {
-                            onDate(
-                                Instant.ofEpochMilli(it)
-                                    .atOffset(ZoneOffset.UTC)
-                                    .toLocalDate()
-                                    .toString()
-                            )
-                        }
-                        open = false
-                    }
-                ) {
-                    Text("Выбрать")
-                }
-            },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Отмена") } },
-        ) {
-            DatePicker(state, title = null)
+    if (outlined) {
+        OutlinedButton(onClick = { open = true }, modifier = modifier.heightIn(min = 48.dp),
+            shape = CircleShape, content = label)
+    } else {
+        TextButton(onClick = { open = true }, modifier = modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 6.dp), content = label)
+    }
+    if (open) SchoolCalendar(date, onDate) { open = false }
+}
+
+@Composable
+internal fun DateModule(
+    date: String,
+    onDate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    weekly: Boolean = false,
+    prominent: Boolean = false,
+) {
+    val selected = LocalDate.parse(date)
+    val step = if (weekly) 7L else 1L
+    ModuleCard(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { onDate(selected.minusDays(step).toString()) }) {
+                SchoolIcon(R.drawable.ic_previous, if (weekly) "Предыдущая неделя" else "Предыдущий день")
+            }
+            DateButton(date, onDate, Modifier.weight(1f), prominent)
+            IconButton(onClick = { onDate(selected.plusDays(step).toString()) }) {
+                SchoolIcon(R.drawable.ic_next, if (weekly) "Следующая неделя" else "Следующий день")
+            }
         }
     }
 }
 
 @Composable
-internal fun Toggle(title: String, value: Boolean, set: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        trailingContent = { Switch(value, null) },
-        modifier = Modifier.toggleable(value, role = Role.Switch, onValueChange = set),
-        colors =
-            ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    )
+internal fun Toggle(
+    title: String,
+    value: Boolean,
+    set: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CircleShape,
+        color = colors.surfaceContainer,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(value, role = Role.Switch, onValueChange = set)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Switch(checked = value, onCheckedChange = null)
+        }
+    }
 }
 
 @Composable
@@ -161,7 +228,7 @@ internal fun ScheduleScreen(
     lessons: List<JSONObject>,
     ends: JSONObject?,
     rooms: Boolean,
-    tour: Int,
+    tour: MobileStep?,
     onDay: () -> Unit,
     onWeek: () -> Unit,
     onAdd: () -> Unit,
@@ -171,42 +238,36 @@ internal fun ScheduleScreen(
     val current = LocalDate.parse(date)
     val remote = day.optBoolean("remote")
     val minutes = day.optInt("short_minutes")
-    val dateShape = RoundedCornerShape(9.dp)
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
             PlannerBar(week = false, onMode = onWeek)
-            Spacer(Modifier.height(13.dp))
-            PaperDayTabs(current, onDate)
-            HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Spacer(Modifier.height(12.dp))
+            WeekdayTabs(current, onDate)
+            Spacer(Modifier.height(8.dp))
+            DateModule(date, onDate, if (tour == MobileStep.Date) Modifier.guideOutline(moduleShape) else Modifier,
+                prominent = true)
+            TextButton(
+                onClick = onDay,
+                modifier = if (tour == MobileStep.Day) Modifier.guideOutline(moduleShape) else Modifier,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Box(Modifier.weight(1f).then(if (tour == 0) Modifier.guideOutline(dateShape) else Modifier)) {
-                    DateButton(date, onDate)
-                }
-                TextButton(onClick = onDay,
-                    modifier = if (tour == 1) Modifier.guideOutline(dateShape) else Modifier) {
-                    Text(when {
-                        remote -> "Дистант"
-                        minutes > 0 -> "$minutes мин"
-                        else -> "День"
-                    })
-                }
-                TextButton(onClick = onAdd,
-                    modifier = if (tour == 2) Modifier.guideOutline(dateShape) else Modifier) {
-                    SchoolIcon(R.drawable.ic_add, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(2.dp))
-                    Text("Урок")
-                }
+                SchoolIcon(R.drawable.ic_day, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(when {
+                    remote -> "Дистант"
+                    minutes > 0 -> "$minutes мин"
+                    else -> "Настройки дня"
+                })
             }
-            HorizontalDivider()
         }
-        if (lessons.isEmpty())
+        if (tour == MobileStep.Lesson) item {
+            AddLessonButton(onAdd, Modifier.guideOutline(CircleShape))
+        }
+        if (lessons.isEmpty() && tour == null)
             item {
                 EmptyState(
                     R.drawable.ic_calendar,
@@ -224,6 +285,16 @@ internal fun ScheduleScreen(
                 { onDelete(lesson) },
             )
         }
+        if (tour != MobileStep.Lesson) item { AddLessonButton(onAdd) }
+    }
+}
+
+@Composable
+private fun AddLessonButton(add: () -> Unit, modifier: Modifier = Modifier) {
+    FilledTonalButton(onClick = add, modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        SchoolIcon(R.drawable.ic_add, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Урок")
     }
 }
 
@@ -241,30 +312,39 @@ private fun LessonRow(
     val cancelled = opts.optBoolean("cancelled")
     val end = effectiveEnd.ifBlank { item.getString("end") }
     val time = "${item.getString("time").take(5)}–${end.take(5)}"
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surface)) {
+    val colors = MaterialTheme.colorScheme
+    ModuleCard {
         Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = 52.dp).clickable(onClick = edit),
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = edit).padding(start = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(number.toString(), Modifier.padding(start = 4.dp, end = 9.dp), style = MaterialTheme.typography.titleMedium)
-            Text(time, Modifier.widthIn(min = 76.dp).padding(end = 4.dp), style = MaterialTheme.typography.labelMedium)
-            VerticalDivider(Modifier.fillMaxHeight().padding(vertical = 5.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp),
+            Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerHigh) {
+                Box(Modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp).padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(number.toString(), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            Column(Modifier.weight(1f).padding(vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     replacement.ifBlank { item.getString("title") },
                     style = MaterialTheme.typography.titleMedium,
                     textDecoration = if (cancelled) TextDecoration.LineThrough else null,
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (cancelled) StatusTag("Отменён", true)
-                    if (replacement.isNotBlank()) StatusTag("Замена · ${item.getString("title")}")
-                    when (opts.optString("work")) {
-                        "test" -> StatusTag("К/Р")
-                        "independent" -> StatusTag("С/Р")
+                Text(time, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                val work = opts.optString("work")
+                if (cancelled || replacement.isNotBlank() || work == "test" || work == "independent") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (cancelled) StatusTag("Отменён", true)
+                        if (replacement.isNotBlank()) StatusTag("Замена · ${item.getString("title")}")
+                        when (work) {
+                            "test" -> StatusTag("К/Р")
+                            "independent" -> StatusTag("С/Р")
+                        }
                     }
                 }
                 if (showRoom && item.value("room").isNotBlank())
@@ -278,32 +358,30 @@ private fun LessonRow(
             }
             RecordMenu(edit, delete)
         }
-        HorizontalDivider()
     }
 }
 
 @Composable
-private fun PaperDayTabs(date: LocalDate, onDate: (String) -> Unit) {
+private fun WeekdayTabs(date: LocalDate, onDate: (String) -> Unit) {
     val monday = date.minusDays((date.dayOfWeek.value - 1).toLong())
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(top = 5.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс").forEachIndexed { index, label ->
             val day = monday.plusDays(index.toLong())
             val active = day == date
-            val shape = RoundedCornerShape(9.dp)
+            val shape = RoundedCornerShape(16.dp)
             val raise by animateDpAsState(if (active) 5.dp else 0.dp,
-                tween(155), label = "Подъём выбранного дня")
-            val fill by animateColorAsState(if (active) colors.primary else colors.surfaceContainerHigh,
-                tween(170), label = "Выбранный день")
-            val ink by animateColorAsState(if (active) colors.onPrimary else colors.onSurface,
-                tween(170), label = "Подпись дня")
-            Surface(Modifier.weight(1f).graphicsLayer { translationY = -raise.toPx() }.clip(shape)
-                .selectable(active, role = Role.Tab) {
-                onDate(day.toString())
-            }, color = fill, contentColor = ink) {
-                Box(Modifier.heightIn(min = 42.dp), contentAlignment = Alignment.Center) {
-                    Text(label, style = MaterialTheme.typography.titleMedium)
-                }
+                tween(230), label = "Подъём выбранного дня")
+            val fill by animateColorAsState(if (active) colors.primaryContainer else colors.surface,
+                tween(220), label = "Выбранный день")
+            Box(
+                modifier = Modifier.weight(1f).graphicsLayer { translationY = -raise.toPx() }
+                    .clip(shape).background(fill).border(1.dp, colors.outlineVariant, shape)
+                    .selectable(active, role = Role.Tab) { onDate(day.toString()) }
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
             }
         }
     }
@@ -371,13 +449,15 @@ internal fun HomeworkScreen(
     onEdit: (JSONObject) -> Unit,
     onDone: (JSONObject, Boolean) -> Unit,
     onDelete: (JSONObject) -> Unit,
+    highlightAdd: Boolean = false,
 ) {
     val (complete, pending) = remember(tasks) { tasks.partition { it.getBoolean("completed") } }
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (tasks.isEmpty())
+        if (tasks.isEmpty() && !highlightAdd)
             item {
                 EmptyState(
                     R.drawable.ic_tasks,
@@ -395,19 +475,14 @@ internal fun HomeworkScreen(
                             Text("Очистить выполненные")
                         }
                     }
-                else HorizontalDivider()
             }
             items(group, key = { it.getString("id") }) { task ->
                 val done = task.getBoolean("completed")
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                ) {
+                ModuleCard {
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
+                        Modifier.fillMaxWidth().padding(start = 14.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(done, { onDone(task, it) }, enabled = enabled)
                         Column(
                             Modifier.weight(1f).padding(top = 10.dp, bottom = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -424,14 +499,16 @@ internal fun HomeworkScreen(
                                 textDecoration = if (done) TextDecoration.LineThrough else null,
                             )
                         }
+                        Checkbox(done, { onDone(task, it) }, enabled = enabled)
                         RecordMenu({ onEdit(task) }, { onDelete(task) })
                     }
                 }
-                HorizontalDivider()
             }
         }
         item {
-            TextButton(onClick = onAdd, enabled = enabled) {
+            FilledTonalButton(onClick = onAdd, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .then(if (highlightAdd) Modifier.guideOutline(CircleShape) else Modifier)) {
                 SchoolIcon(R.drawable.ic_add, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(5.dp))
                 Text("Задание")
@@ -455,7 +532,6 @@ internal fun PreferencesScreen(
     modifier: Modifier,
     store: Store,
     canExport: Boolean,
-    showDataTip: Boolean,
     onGuide: () -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
@@ -464,79 +540,73 @@ internal fun PreferencesScreen(
 ) {
     var about by rememberSaveable { mutableStateOf(false) }
     var showDeviceId by rememberSaveable { mutableStateOf(false) }
-    val list = rememberLazyListState()
-    LaunchedEffect(showDataTip) { if (showDataTip) list.scrollToItem(4) }
     LazyColumn(
         modifier,
-        state = list,
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { HorizontalDivider() }
         item {
             PreferenceGroup("Оформление", R.drawable.ic_settings) {
-                Toggle("Тёмная тема", store.dark, store::theme)
-                if (Build.VERSION.SDK_INT >= 31) {
-                    HorizontalDivider()
-                    Toggle("Цвета системы", store.systemColors, store::useSystemColors)
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Toggle("Тёмная тема", store.dark, store::theme)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        Toggle("Цвета системы", store.systemColors, store::useSystemColors)
+                    }
                 }
             }
         }
         item {
             PreferenceGroup("Расписание", R.drawable.ic_calendar) {
-                Toggle("Показывать кабинеты", store.rooms, store::showRooms)
+                Box(Modifier.padding(8.dp)) {
+                    Toggle("Показывать кабинеты", store.rooms, store::showRooms)
+                }
                 HorizontalDivider()
-                PreferenceAction("Расписание звонков", R.drawable.ic_calendar, canExport, onBells)
+                PreferenceAction("Расписание звонков", R.drawable.ic_calendar, canExport, action = onBells)
             }
         }
         item {
-            PreferenceAction("Синхронизация", R.drawable.ic_sync, !store.busy, onSync)
-            HorizontalDivider()
-            ListItem(
-                headlineContent = { Text("Компьютер") },
-                leadingContent = { SchoolIcon(R.drawable.ic_computer, null) },
-                trailingContent = {
-                    Text(if (store.lanPaired) "Подключён" else "Не подключён",
-                        style = MaterialTheme.typography.labelMedium)
-                },
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.clickable(enabled = !store.busy, onClick = onSync),
-            )
-            HorizontalDivider()
+            ModuleCard {
+                PreferenceAction(
+                    "Синхронизация", R.drawable.ic_sync, !store.busy,
+                    subtitle = if (store.lanPaired) "Компьютер подключён" else "Подключить компьютер",
+                    action = onSync,
+                )
+            }
         }
         item {
-            PreferenceGroup("Данные", R.drawable.ic_import, showDataTip) {
+            PreferenceGroup("Данные", R.drawable.ic_import) {
                 PreferenceAction(
                     "Импорт расписания и ДЗ",
                     R.drawable.ic_import,
                     !store.busy,
-                    onImport,
+                    action = onImport,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Экспорт расписания и ДЗ",
                     R.drawable.ic_export,
                     canExport,
-                    onExport,
+                    action = onExport,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Создать резервную копию",
                     R.drawable.ic_add,
                     canExport,
-                    store::backup,
+                    action = store::backup,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Восстановить последнюю копию",
                     R.drawable.ic_import,
                     store.canRestoreBackup && !store.busy,
-                    store::inspectBackup,
+                    action = store::inspectBackup,
                 )
             }
         }
         item {
             PreferenceGroup("О приложении", R.drawable.ic_info) {
-                PreferenceAction("Как пользоваться", R.drawable.ic_info, true, onGuide)
+                PreferenceAction("Как пользоваться", R.drawable.ic_info, true, action = onGuide)
                 HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("School Day") },
@@ -552,6 +622,7 @@ internal fun PreferencesScreen(
     }
     if (about)
         AlertDialog(
+            modifier = Modifier.fastPopupEntrance(),
             onDismissRequest = {
                 about = false
                 showDeviceId = false
@@ -589,31 +660,41 @@ private fun PreferenceGroup(
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     val expanded = open || spotlight
-    val shape = RoundedCornerShape(8.dp)
-    Column(if (spotlight) Modifier.guideOutline(shape) else Modifier) {
-        ListItem(
-            headlineContent = { Text(title) },
-            leadingContent = { SchoolIcon(icon, null) },
-            trailingContent = { Text(if (expanded) "−" else "›") },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.toggleable(expanded, role = Role.Button) { open = it },
-        )
-        HorizontalDivider()
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(tween(210)) + fadeIn(tween(155)),
-            exit = shrinkVertically(tween(175)) + fadeOut(tween(120)),
-            label = "Раздел настроек",
-        ) {
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow),
-                content = body)
-            HorizontalDivider()
+    ModuleCard(if (spotlight) Modifier.guideOutline(moduleShape) else Modifier) {
+        Column {
+            ListItem(
+                headlineContent = { Text(title) },
+                leadingContent = { SchoolIcon(icon, null) },
+                trailingContent = {
+                    SchoolIcon(R.drawable.ic_next, null,
+                        Modifier.size(20.dp).rotate(if (expanded) 90f else 0f))
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.toggleable(expanded, role = Role.Button) { open = it },
+            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(235)) + fadeIn(tween(185)),
+                exit = shrinkVertically(tween(195)) + fadeOut(tween(135)),
+                label = "Раздел настроек",
+            ) {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    body()
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun PreferenceAction(title: String, icon: Int, enabled: Boolean, action: () -> Unit) {
+internal fun PreferenceAction(
+    title: String,
+    icon: Int,
+    enabled: Boolean,
+    subtitle: String? = null,
+    action: () -> Unit,
+) {
     ListItem(
         headlineContent = {
             Text(
@@ -623,6 +704,7 @@ private fun PreferenceAction(title: String, icon: Int, enabled: Boolean, action:
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
+        supportingContent = subtitle?.let { { Text(it) } },
         leadingContent = { SchoolIcon(icon, null) },
         trailingContent = { SchoolIcon(R.drawable.ic_next, null) },
         colors =

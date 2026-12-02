@@ -4,7 +4,7 @@ use crate::lessons::{MAX_BYTES, RecordId, SchoolData};
 use ring::digest::{SHA256, digest};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -109,8 +109,11 @@ impl Profile {
                 return Err(Error::InvalidMessage);
             }
         }
-        file.try_lock().map_err(|_| Error::ExchangePending)?;
-        Ok(file)
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(Error::SessionBusy),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     fn legacy_peer(&self) -> Result<Option<Peer>> {
@@ -168,6 +171,23 @@ impl Profile {
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
         let _lease = self.session()?;
+        offer.accept(&self.identity, cancel, confirm, |peer| self.trust(peer))
+    }
+
+    /// Advertise a QR invitation only once this session owns the listener and profile lock.
+    pub fn offer_pair(
+        &self,
+        address: std::net::SocketAddrV4,
+        cancel: Cancel,
+        ready: impl FnOnce(&Invitation) -> bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<()> {
+        let _lease = self.session()?;
+        cancel.check()?;
+        let offer = self.invite(address)?;
+        if !ready(offer.invitation()) {
+            return Err(Error::Cancelled);
+        }
         offer.accept(&self.identity, cancel, confirm, |peer| self.trust(peer))
     }
 

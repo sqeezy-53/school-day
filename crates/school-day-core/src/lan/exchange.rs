@@ -528,16 +528,21 @@ mod tests {
     }
 
     fn add_client(host: &Profile, client: &Profile) {
-        let offer = host.invite("127.0.0.1:0".parse().unwrap()).unwrap();
-        let encoded = offer.invitation().encode();
-        let invite = Invitation::decode(&encoded).unwrap();
+        let (send_invite, receive_invite) = std::sync::mpsc::channel();
         let (host_code, compare) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let desktop = scope.spawn(|| {
-                host.accept_pair(offer, Cancel::default(), |code| {
-                    host_code.send(code.to_owned()).is_ok()
-                })
+                host.offer_pair(
+                    "127.0.0.1:0".parse().unwrap(),
+                    Cancel::default(),
+                    |offer| send_invite.send(offer.encode()).is_ok(),
+                    |code| host_code.send(code.to_owned()).is_ok(),
+                )
             });
+            let encoded = receive_invite
+                .recv_timeout(std::time::Duration::from_secs(4))
+                .unwrap();
+            let invite = Invitation::decode(&encoded).unwrap();
             client
                 .connect_pair(invite, Cancel::default(), |code| {
                     compare
@@ -549,6 +554,27 @@ mod tests {
         });
         assert!(host.peer().unwrap().is_some());
         assert!(client.peer().unwrap().is_some());
+    }
+
+    #[test]
+    fn busy_host_does_not_advertise_an_unusable_invitation() {
+        let fixture = Fixture::new();
+        let (host, first) = paired(&fixture.profile("host"), &fixture.profile("first"));
+        let lease = host.session().unwrap();
+        assert!(matches!(
+            host.offer_pair(
+                "127.0.0.1:0".parse().unwrap(),
+                Cancel::default(),
+                |_| panic!("advertised an invitation while the exchange was running"),
+                |_| panic!("paired without opening an invitation"),
+            ),
+            Err(Error::SessionBusy)
+        ));
+        drop(lease);
+        let second = Profile::open(&fixture.profile("second")).unwrap();
+        add_client(&host, &second);
+        assert_eq!(host.peers().unwrap().len(), 2);
+        assert!(first.peer().unwrap().is_some());
     }
 
     fn save(path: &Path, lessons: Vec<Value>, tasks: Vec<Value>) {

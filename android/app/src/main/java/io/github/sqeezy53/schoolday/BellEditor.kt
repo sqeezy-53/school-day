@@ -1,6 +1,7 @@
 package io.github.sqeezy53.schoolday
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +51,7 @@ internal fun BellEditor(initial: JSONObject, store: Store, close: () -> Unit) {
                     selected = duration == length,
                     onClick = { duration = length },
                     label = { Text("$length мин") },
+                    shape = CircleShape,
                 )
             }
         }

@@ -27,7 +27,8 @@ BrandingText "Школьный день"
 !define MUI_ICON "school-day.ico"
 !define MUI_UNICON "school-day.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\bin\school-day.exe"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalledApp
 !define MUI_FINISHPAGE_RUN_TEXT "Открыть приложение"
 !define MUI_FINISHPAGE_LINK "GitHub"
 !define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/sqeezy-53/school-day"
@@ -44,6 +45,8 @@ VIAddVersionKey /LANG=1049 "FileDescription" "Установка приложе�
 VIAddVersionKey /LANG=1049 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1049 "LegalCopyright" "sqeezy-53"
 
+Var InstallMutex
+
 !macro LOCK_INSTALLATION
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\io.github.sqeezy_53.school-day.installing") p .r0 ?e'
   Pop $1
@@ -54,6 +57,7 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "sqeezy-53"
     SetErrorLevel 2
     Abort
   ${EndIf}
+  StrCpy $InstallMutex $0
 !macroend
 
 !macro CHECK_RUNNING
@@ -104,6 +108,11 @@ Function .onInit
       Abort
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+Function LaunchInstalledApp
+  System::Call 'kernel32::CloseHandle(p $InstallMutex)'
+  Exec '"$INSTDIR\bin\school-day.exe"'
 FunctionEnd
 
 Function un.onInit
@@ -166,11 +175,14 @@ Section "Uninstall"
   !insertmacro REMOVE_PAYLOAD_DIRS
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$DESKTOP\Школьный день.lnk"
-  Delete "$SMPROGRAMS\Школьный день\Школьный день.lnk"
-  RMDir "$SMPROGRAMS\Школьный день"
-  DeleteRegKey HKCU "Software\SchoolDay"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SchoolDay"
+  ReadRegStr $1 HKCU "Software\SchoolDay" "InstallDir"
+  ${If} $1 == "$INSTDIR"
+    Delete "$DESKTOP\Школьный день.lnk"
+    Delete "$SMPROGRAMS\Школьный день\Школьный день.lnk"
+    RMDir "$SMPROGRAMS\Школьный день"
+    DeleteRegKey HKCU "Software\SchoolDay"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SchoolDay"
+  ${EndIf}
   ClearErrors
   Goto uninstall_finished
 unsafe_directory:

@@ -222,7 +222,6 @@ fn settings_form(
     let theme_row = adw::ActionRow::builder().title("Тема").build();
     theme_row.add_suffix(&theme);
     general.add(&theme_row);
-    Anchor::Theme.mark(&theme);
 
     let hide_old = adw::SwitchRow::builder()
         .title("Автоматически скрывать старые уроки")
@@ -483,13 +482,16 @@ fn settings_form(
         let page = subpage(&stack, key, title, if main { "home" } else { "advanced" });
         let group = adw::PreferencesGroup::new();
         page.append(&group);
-        link(
+        let row = link(
             if main { &links } else { &advanced_links },
             &stack,
             key,
             title,
             "",
         );
+        if key == "sync" {
+            Anchor::Sync.mark(&row);
+        }
         match key {
             "schedule" => {
                 group.add(&hide_old);

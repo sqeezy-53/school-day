@@ -27,6 +27,12 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-02">
+      <description>
+        <p>Fixed QR pairing while automatic synchronization is active and widened the synchronization dialog.</p>
+        <p xml:lang="ru">Исправлено подключение по QR-коду при автоматической синхронизации, окно синхронизации стало шире.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-01">
       <description>
         <p>Weekly schedules, a backpack checklist for each date, and local synchronization with multiple devices.</p>

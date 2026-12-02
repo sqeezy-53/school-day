@@ -1,5 +1,8 @@
 package io.github.sqeezy53.schoolday
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,20 +33,19 @@ private val scopes = listOf("Всегда", "По предмету", "На да�
 @Composable
 internal fun PlannerBar(week: Boolean, onMode: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(9.dp)
-    Surface(shape = shape, border = BorderStroke(1.dp, colors.outline),
-        color = colors.surface, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.selectableGroup()) {
+    val shape = RoundedCornerShape(16.dp)
+    Surface(shape = moduleShape, color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(3.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             listOf("День", "Неделя").forEachIndexed { i, label ->
                 val active = week == (i == 1)
                 Surface(
                     modifier = Modifier.weight(1f).clip(shape).selectable(active, role = Role.Tab) {
                         if (!active) onMode()
                     },
-                    color = if (active) colors.primary else colors.surface,
-                    contentColor = if (active) colors.onPrimary else colors.onSurface,
+                    color = if (active) colors.primaryContainer else colors.surfaceContainerLow,
+                    contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
                 ) {
-                    Box(Modifier.heightIn(min = 43.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
                         Text(label, style = MaterialTheme.typography.labelLarge)
                     }
                 }
@@ -65,19 +67,10 @@ internal fun WeekScreen(
     var repeatWeek by rememberSaveable { mutableStateOf(false) }
     val selected = LocalDate.parse(date)
     val monday = selected.minusDays((selected.dayOfWeek.value - 1).toLong())
-    Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PlannerBar(week = true, onMode = { onDay(date) })
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { onDate(selected.minusWeeks(1).toString()) }) {
-                SchoolIcon(R.drawable.ic_previous, "Предыдущая неделя")
-            }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                DateButton(date, onDate)
-            }
-            IconButton(onClick = { onDate(selected.plusWeeks(1).toString()) }) {
-                SchoolIcon(R.drawable.ic_next, "Следующая неделя")
-            }
-        }
+        DateModule(date, onDate, weekly = true, prominent = true)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onTemplate, modifier = Modifier.weight(1f)) { Text("Шаблон недели") }
             TextButton(modifier = Modifier.weight(1f), enabled = !store.busy, onClick = {
@@ -88,22 +81,24 @@ internal fun WeekScreen(
         val byDate = remember(lessons) { lessons.groupBy { it.value("date") } }
         weekdays.forEachIndexed { index, name ->
             val day = monday.plusDays(index.toLong()).toString()
-            Column(Modifier.fillMaxWidth().clickable { onDay(day) }.padding(vertical = 10.dp)) {
-                Text("$name · ${displayDate(day)}", style = MaterialTheme.typography.titleMedium)
-                val entries = byDate[day].orEmpty()
-                if (entries.isEmpty()) Text("Нет уроков", style = MaterialTheme.typography.bodySmall)
-                entries.forEach { lesson ->
-                    val options = lesson.optJSONObject("options")
-                    val title = options?.value("replacement").orEmpty().ifBlank { lesson.value("title") }
-                    Text("${lesson.value("time").take(5)}  $title",
-                        textDecoration = if (options?.optBoolean("cancelled") == true) TextDecoration.LineThrough else null)
+            ModuleCard {
+                Column(Modifier.fillMaxWidth().clickable { onDay(day) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text("$name · ${displayDate(day)}", style = MaterialTheme.typography.titleMedium)
+                    val entries = byDate[day].orEmpty()
+                    if (entries.isEmpty()) Text("Нет уроков", style = MaterialTheme.typography.bodySmall)
+                    entries.forEach { lesson ->
+                        val options = lesson.optJSONObject("options")
+                        val title = options?.value("replacement").orEmpty().ifBlank { lesson.value("title") }
+                        Text("${lesson.value("time").take(5)}  $title",
+                            textDecoration = if (options?.optBoolean("cancelled") == true) TextDecoration.LineThrough else null)
+                    }
                 }
             }
-            HorizontalDivider()
         }
     }
     if (repeatWeek) AlertDialog(
         onDismissRequest = { repeatWeek = false },
+        modifier = Modifier.fastPopupEntrance(),
         title = { Text("Повторять эту неделю?") },
         text = {
             Column {
@@ -142,6 +137,7 @@ internal fun PlannerDialog(store: Store, template: Boolean, selectedDate: String
     removing?.let { id ->
         AlertDialog(
             onDismissRequest = { removing = null },
+            modifier = Modifier.fastPopupEntrance(),
             title = { Text("Удалить запись?") },
             text = { PlannerFeedback(store) },
             confirmButton = {
@@ -162,6 +158,7 @@ internal fun PlannerDialog(store: Store, template: Boolean, selectedDate: String
 
     AlertDialog(
         onDismissRequest = { if (template) close() else managing = false },
+        modifier = Modifier.fastPopupEntrance(),
         title = { Text(if (template) "Шаблон недели" else "Вещи") },
         text = {
             Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
@@ -224,73 +221,54 @@ private fun BackpackDialog(
     val result = remember(date) { mutableStateOf<Result<JSONObject>?>(null) }
     LaunchedEffect(view, date) { store.readBackpack(date) { result.value = it } }
     val bag = result.value?.getOrNull()
-    val current = LocalDate.parse(date)
     AlertDialog(
         onDismissRequest = close,
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fastPopupEntrance(),
+        shape = RoundedCornerShape(30.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Рюкзак", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = manage) { Text("Вещи") }
+                OutlinedButton(onClick = manage, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Text("Вещи")
+                }
             }
         },
         text = {
-            Column {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { selectDate(current.minusDays(1).toString()) }) {
-                        SchoolIcon(R.drawable.ic_previous, "Предыдущий день")
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        DateButton(date, selectDate)
-                    }
-                    IconButton(onClick = { selectDate(current.plusDays(1).toString()) }) {
-                        SchoolIcon(R.drawable.ic_next, "Следующий день")
-                    }
-                }
-                Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DateModule(date, selectDate)
+                Text("Что взять", style = MaterialTheme.typography.titleMedium)
+                val scroll = remember(date) { ScrollState(0) }
+                Column(
+                    Modifier.fillMaxWidth().animateContentSize(tween(115)).heightIn(max = 400.dp)
+                        .verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (bag != null) {
                         val lessons = bag.list("lessons")
-                        Text("Уроки", style = MaterialTheme.typography.titleMedium)
-                        if (lessons.isEmpty()) Text("Нет уроков", Modifier.padding(vertical = 6.dp))
+                        val items = bag.list("items")
+                        if (lessons.isEmpty() && items.isEmpty()) Text("Список пуст", Modifier.padding(vertical = 6.dp))
                         lessons.forEach { lesson ->
                             val cancelled = lesson.optBoolean("cancelled")
                             val time = "${lesson.value("time").take(5)}–${lesson.value("end").take(5)}"
                             val title = lesson.value("title")
                             val done = lesson.optBoolean("done") && !cancelled
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 45.dp)
-                                    .semantics { contentDescription = "$title, вещи к уроку" }
-                                    .toggleable(done, enabled = !store.busy && !cancelled, role = Role.Checkbox) {
-                                        store.edit(obj("op" to "mark_lesson_packed", "date" to date,
-                                            "id" to lesson.value("id"), "done" to it))
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
+                            PackRow(
+                                title, done, !store.busy && !cancelled,
+                                subtitle = if (cancelled) "$time · Отменён" else time,
+                                description = "$title, вещи к уроку",
+                                crossedOut = cancelled || done,
                             ) {
-                                Checkbox(checked = done, onCheckedChange = null, enabled = !cancelled)
-                                Text(time, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium)
-                                Text(title, Modifier.weight(1f),
-                                    textDecoration = if (cancelled || done) TextDecoration.LineThrough else null)
+                                store.edit(obj("op" to "mark_lesson_packed", "date" to date,
+                                    "id" to lesson.value("id"), "done" to it))
                             }
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Что взять", style = MaterialTheme.typography.titleMedium)
-                        val items = bag.list("items")
-                        if (items.isEmpty()) Text("Список пуст", Modifier.padding(vertical = 6.dp))
                         items.forEach { item ->
                             val label = item.value("label")
                             val done = item.optBoolean("done")
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 45.dp)
-                                    .toggleable(done, enabled = !store.busy, role = Role.Checkbox) {
-                                        store.edit(obj("op" to "mark_packed", "date" to date,
-                                            "label" to label, "done" to it))
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = done, onCheckedChange = null)
-                                Text(label, Modifier.padding(start = 9.dp),
-                                    textDecoration = if (done) TextDecoration.LineThrough else null)
+                            PackRow(label, done, !store.busy) {
+                                store.edit(obj("op" to "mark_packed", "date" to date,
+                                    "label" to label, "done" to it))
                             }
                         }
                     } else if (result.value?.isFailure == true) {
@@ -301,18 +279,49 @@ private fun BackpackDialog(
             }
         },
         confirmButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = !store.busy, onClick = add) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(enabled = !store.busy, onClick = add, modifier = Modifier.weight(1f)) {
                     SchoolIcon(R.drawable.ic_add, null, Modifier.size(19.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Добавить")
                 }
-                IconButton(onClick = close, modifier = Modifier.semantics { contentDescription = "Закрыть" }) {
+                OutlinedIconButton(onClick = close, modifier = Modifier.semantics { contentDescription = "Закрыть" },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Text("×", style = MaterialTheme.typography.headlineSmall)
                 }
             }
         },
     )
+}
+
+@Composable
+private fun PackRow(
+    title: String,
+    done: Boolean,
+    enabled: Boolean,
+    subtitle: String? = null,
+    description: String? = null,
+    crossedOut: Boolean = done,
+    toggle: (Boolean) -> Unit,
+) {
+    ModuleCard {
+        Row(
+            Modifier.fillMaxWidth()
+                .semantics { if (description != null) contentDescription = description }
+                .toggleable(done, enabled = enabled, role = Role.Checkbox, onValueChange = toggle)
+                .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = done, onCheckedChange = null, enabled = enabled)
+            Column(Modifier.weight(1f)) {
+                Text(title, textDecoration = if (crossedOut) TextDecoration.LineThrough else null)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }
 
 @Composable
@@ -346,6 +355,7 @@ private fun PlannerEditor(
     val from = runCatching { LocalTime.parse(start.trim()) }.getOrNull()
     val until = runCatching { LocalTime.parse(end.trim()) }.getOrNull()
     AlertDialog(
+        modifier = Modifier.fastPopupEntrance(),
         onDismissRequest = close,
         title = { Text(if (weekly) "Урок в шаблоне" else "Вещь для рюкзака") },
         text = {
@@ -362,7 +372,7 @@ private fun PlannerEditor(
                     OutlinedTextField(room, { room = it }, label = { Text("Кабинет") }, singleLine = true)
                 } else when (choice) {
                     1 -> OutlinedTextField(subject, { subject = it }, label = { Text("Для какого предмета") }, singleLine = true)
-                    2 -> DateButton(date) { date = it }
+                    2 -> DateButton(date, { date = it }, outlined = true)
                 }
                 PlannerFeedback(store)
             }

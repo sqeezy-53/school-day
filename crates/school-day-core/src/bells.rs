@@ -1,4 +1,6 @@
 use chrono::{Duration, NaiveTime};
+
+use crate::lessons::Lesson;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BellSchedule {
@@ -54,4 +56,45 @@ fn add_minutes(time: NaiveTime, minutes: u32) -> Result<NaiveTime, String> {
         return Err("Звонки должны закончиться до полуночи".to_string());
     }
     Ok(result)
+}
+
+pub fn suggested_time(
+    day: &[Lesson],
+    bells: &[Bell],
+    minutes: u32,
+) -> (Option<usize>, NaiveTime, NaiveTime) {
+    let last_end = day.last().map(|lesson| lesson.end);
+    let suggested_bell = bells
+        .iter()
+        .position(|bell| last_end.is_none_or(|end| bell.start >= end))
+        .or_else(|| {
+            bells.iter().position(|bell| {
+                !day.iter()
+                    .any(|lesson| lesson.time < bell.end && bell.start < lesson.end)
+            })
+        });
+    if let Some(index) = suggested_bell {
+        return (Some(index), bells[index].start, bells[index].end);
+    }
+
+    let end_for = |start| add_minutes(start, minutes).ok();
+    if let Some(start) = last_end.and_then(|end| add_minutes(end, 10).ok())
+        && let Some(end) = end_for(start)
+    {
+        return (None, start, end);
+    }
+    for mut start in [bells[0].start, NaiveTime::MIN] {
+        for lesson in day {
+            if let Some(end) = end_for(start)
+                && end <= lesson.time
+            {
+                return (None, start, end);
+            }
+            start = start.max(lesson.end);
+        }
+        if let Some(end) = end_for(start) {
+            return (None, start, end);
+        }
+    }
+    (None, bells[0].start, bells[0].end)
 }

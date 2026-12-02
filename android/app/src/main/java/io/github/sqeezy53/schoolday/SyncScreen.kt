@@ -38,12 +38,17 @@ internal fun SyncScreen(store: Store) {
     var revoke by remember { mutableStateOf(false) }
     var scanner by remember { mutableStateOf(false) }
     var modes by remember { mutableStateOf(false) }
+    var manualCode by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
     var network by remember { mutableStateOf(false) }
     var pcAddress by remember { mutableStateOf("") }
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         scanner = allowed
-        if (!allowed) scanError = "Камера недоступна. Введите код с компьютера."
+        if (!allowed) {
+            manualCode = true
+            scanError = "Камера недоступна. Введите код с компьютера."
+        }
     }
     LaunchedEffect(Unit) { store.sync("info") }
 
@@ -52,87 +57,107 @@ internal fun SyncScreen(store: Store) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (store.lanPaired) {
-            Text("Компьютер подключён", style = MaterialTheme.typography.titleMedium)
-            store.lanLastSync?.let {
-                val date = Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
-                Text("Последний обмен · $date")
-            }
-            if (store.lanQueued) Text("Есть изменения, ожидающие обмена")
-            Box {
-                OutlinedButton(onClick = { modes = true }) { Text(store.lanMode.label) }
-                DropdownMenu(expanded = modes, onDismissRequest = { modes = false }) {
-                    LanMode.entries.forEach { mode ->
-                        DropdownMenuItem(text = { Text(mode.label) }, onClick = {
-                            modes = false
-                            store.changeLanMode(mode)
-                        })
+            ModuleCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Компьютер подключён", style = MaterialTheme.typography.titleMedium)
+                    val last = store.lanLastSync
+                    Text(
+                        when {
+                            store.lanMode == LanMode.Off -> "Обмен выключен."
+                            last == null -> "Для первого обмена нажмите «Синхронизировать» на обоих устройствах."
+                            store.lanQueued -> "Есть изменения для отправки."
+                            else -> {
+                                val date = Instant.ofEpochSecond(last).atZone(ZoneId.systemDefault())
+                                    .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+                                "Последний обмен: $date"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(
+                        onClick = { store.sync("sync") },
+                        enabled = !store.busy && store.lanMode != LanMode.Off,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Синхронизировать")
                     }
                 }
             }
-            if (store.lanMode == LanMode.Automatic) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Фоновые попытки", modifier = Modifier.weight(1f))
-                    Switch(checked = store.lanBackground, onCheckedChange = store::changeLanBackground)
+            TextButton(onClick = { advanced = !advanced }) {
+                Text(if (advanced) "Скрыть параметры обмена" else "Параметры обмена")
+            }
+            if (advanced) {
+                Box {
+                    OutlinedButton(onClick = { modes = true }) { Text(store.lanMode.label) }
+                    DropdownMenu(expanded = modes, onDismissRequest = { modes = false }) {
+                        LanMode.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(mode.label) }, onClick = {
+                                modes = false
+                                store.changeLanMode(mode)
+                            })
+                        }
+                    }
                 }
-            } else if (store.lanMode == LanMode.Manual) {
-                Text(if (store.lanLastSync == null) "Запустите первый обмен на обоих устройствах."
-                    else "Включите автоматический режим на обоих устройствах для обмена без подтверждения.")
-            }
-            Button(onClick = { store.sync("sync") }, enabled = !store.busy && store.lanMode != LanMode.Off) {
-                Text("Синхронизировать")
-            }
-            TextButton(onClick = { revoke = true }, enabled = !store.busy) {
-                Text("Отключить устройство")
-            }
-            TextButton(onClick = { network = !network }) { Text("Параметры сети") }
-            if (network) {
-                OutlinedTextField(
-                    value = pcAddress,
-                    onValueChange = { if (it.length <= 15) pcAddress = it },
-                    label = { Text("Новый адрес компьютера") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(
-                    onClick = { store.sync("address", pcAddress) },
-                    enabled = pcAddress.isNotBlank() && !store.busy,
-                ) { Text("Обновить адрес") }
+                if (store.lanMode == LanMode.Automatic) {
+                    Toggle("Обмен в фоне", store.lanBackground, store::changeLanBackground)
+                }
+                TextButton(onClick = { network = !network }) { Text("Параметры сети") }
+                if (network) {
+                    OutlinedTextField(
+                        value = pcAddress,
+                        onValueChange = { if (it.length <= 15) pcAddress = it },
+                        label = { Text("Новый адрес компьютера") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        onClick = { store.sync("address", pcAddress) },
+                        enabled = pcAddress.isNotBlank() && !store.busy,
+                    ) { Text("Обновить адрес") }
+                }
+                TextButton(onClick = { revoke = true }, enabled = !store.busy) {
+                    Text("Отключить устройство")
+                }
             }
         } else {
-            Text("Подключите компьютер", style = MaterialTheme.typography.titleMedium)
-            Text("Откройте QR-код сопряжения в School Day на компьютере.")
-            OutlinedButton(
-                onClick = {
-                    scanError = ""
-                    if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                        scanner = true
-                    } else permission.launch(Manifest.permission.CAMERA)
-                },
-                enabled = !store.busy,
-            ) { Text("Сканировать QR") }
-            OutlinedTextField(
-                value = invite,
-                onValueChange = {
-                    if (it.length <= 240) invite = it
-                },
-                label = { Text("Код сопряжения") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = {
-                    store.sync("pair", invite)
-                    invite = ""
-                },
-                enabled = invite.isNotBlank() && !store.busy,
-            ) { Text("Подключить компьютер") }
+            ModuleCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Подключите компьютер", style = MaterialTheme.typography.titleMedium)
+                    Text("Подключите оба устройства к одной сети. На ПК откройте «Настройки» → «Синхронизация» → «Подключить телефон».")
+                    Button(
+                        onClick = {
+                            scanError = ""
+                            if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                scanner = true
+                            } else permission.launch(Manifest.permission.CAMERA)
+                        },
+                        enabled = !store.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Сканировать QR") }
+                    TextButton(onClick = { manualCode = !manualCode }) {
+                        Text(if (manualCode) "Скрыть поле" else "Ввести код вручную")
+                    }
+                    if (manualCode) {
+                        OutlinedTextField(
+                            value = invite,
+                            onValueChange = { if (it.length <= 240) invite = it },
+                            label = { Text("Код сопряжения") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                scanError = ""
+                                store.sync("pair", invite)
+                                invite = ""
+                            },
+                            enabled = invite.isNotBlank() && !store.busy,
+                        ) { Text("Подключить компьютер") }
+                    }
+                }
+            }
         }
         if (scanError.isNotBlank()) Text(scanError, color = MaterialTheme.colorScheme.error)
         if (store.lanMessage.isNotBlank()) Text(store.lanMessage, style = MaterialTheme.typography.bodyMedium)
@@ -178,7 +203,10 @@ internal fun SyncScreen(store: Store) {
             onDismissRequest = { store.answerLan() },
             title = { Text(if (pair) "Сравните код с ПК" else "Применить изменения?") },
             text = {
-                if (pair) Text(prompt.getString("code"), style = MaterialTheme.typography.headlineSmall)
+                if (pair) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(prompt.getString("code"), style = MaterialTheme.typography.headlineSmall)
+                    Text("Подтвердите совпадение на телефоне и компьютере.")
+                }
                 else SyncReview(prompt.getJSONObject("review"), choices) { index, option ->
                     choices = choices.toMutableList().apply { set(index, option) }
                 }

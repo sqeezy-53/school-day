@@ -17,8 +17,8 @@ pub(crate) enum Anchor {
     Date,
     AddLesson,
     AddHomework,
-    Theme,
-    EditLesson,
+    Backpack,
+    Sync,
     Day,
 }
 
@@ -28,8 +28,8 @@ impl Anchor {
             Self::Date => "tour-date",
             Self::AddLesson => "tour-add-lesson",
             Self::AddHomework => "tour-add-homework",
-            Self::Theme => "tour-theme",
-            Self::EditLesson => "tour-edit-lesson",
+            Self::Backpack => "tour-backpack",
+            Self::Sync => "tour-sync",
             Self::Day => "tour-day",
         }
     }
@@ -80,13 +80,13 @@ const STEPS: &[Step] = &[
         tab: 0,
         anchor: Anchor::Day,
         title: "Настройки дня",
-        description: "Здесь можно включить дистант или сократить уроки.",
+        description: "Откройте «День», чтобы отметить дистант или сократить уроки.",
     },
     Step {
         tab: 0,
-        anchor: Anchor::EditLesson,
-        title: "Редактор урока",
-        description: "Здесь можно указать замену, отмену или вид работы.",
+        anchor: Anchor::Backpack,
+        title: "Сбор рюкзака",
+        description: "Отмечайте собранное напротив уроков и вещей.",
     },
     Step {
         tab: 1,
@@ -96,9 +96,9 @@ const STEPS: &[Step] = &[
     },
     Step {
         tab: 2,
-        anchor: Anchor::Theme,
-        title: "Внешний вид",
-        description: "Здесь можно выбрать тему приложения.",
+        anchor: Anchor::Sync,
+        title: "Подключение телефона",
+        description: "Откройте синхронизацию, чтобы показать телефону QR-код.",
     },
 ];
 
@@ -469,7 +469,7 @@ impl Tour {
         let Some(practice) = practice.as_ref() else {
             return;
         };
-        if matches!(anchor, Anchor::Day | Anchor::EditLesson) {
+        if matches!(anchor, Anchor::Backpack) {
             let has_lesson = !practice.items.borrow().is_empty();
             if !has_lesson
                 && let Some(tomorrow) = chrono::Local::now().date_naive().succ_opt()
@@ -507,12 +507,21 @@ impl Tour {
                     menu.popup();
                 }
             }
-            Anchor::AddLesson | Anchor::EditLesson | Anchor::AddHomework => {
+            Anchor::AddLesson | Anchor::Backpack | Anchor::AddHomework => {
                 if let Ok(button) = target.downcast::<gtk::Button>() {
                     button.emit_clicked();
                 }
             }
-            Anchor::Theme => {}
+            Anchor::Sync => {
+                if let Some(window) = self.window.upgrade() {
+                    let preview = adw::AlertDialog::builder()
+                        .heading("Как подключить телефон")
+                        .body("В настройках нажмите «Синхронизация», затем «Подключить телефон». Отсканируйте QR-код и подтвердите совпадение кода на обоих устройствах.")
+                        .build();
+                    preview.add_response("ok", "Понятно");
+                    preview.present(Some(&window));
+                }
+            }
         }
     }
 
