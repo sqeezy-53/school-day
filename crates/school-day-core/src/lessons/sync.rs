@@ -5,6 +5,7 @@ use super::{
     DayOptions, FORMAT_VERSION, Key, Lesson, MAX_BYTES, PendingHomework, RecordId, SchoolData,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -191,22 +192,93 @@ pub enum Side {
     Incoming,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Record<'a> {
-    Lesson(&'a Lesson),
-    Task(&'a PendingHomework),
+    Lesson(Cow<'a, Lesson>),
+    Task(Homework<'a>),
     Day(&'a DayOptions),
     Plan(&'a super::planner::Entry),
 }
 
-fn records(data: &SchoolData) -> BTreeMap<Key, Record<'_>> {
+#[derive(Clone, Copy)]
+enum Homework<'a> {
+    Pending(&'a PendingHomework),
+    Linked(&'a Lesson),
+}
+
+impl PartialEq for Homework<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pending(a), Self::Pending(b)) => a == b,
+            (Self::Linked(a), Self::Linked(b)) => {
+                a.id == b.id
+                    && a.homework == b.homework
+                    && a.homework_completed == b.homework_completed
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Homework<'_> {
+    fn same_assignment(pending: &PendingHomework, linked: &Lesson) -> bool {
+        pending.title == linked.title
+            && pending.date.is_none_or(|date| date == linked.date)
+            && pending.body == linked.homework
+            && pending.completed == linked.homework_completed
+    }
+
+    fn placement(self) -> Option<RecordId> {
+        match self {
+            Self::Pending(_) => None,
+            Self::Linked(lesson) => Some(lesson.id),
+        }
+    }
+
+    fn pending(self, id: RecordId) -> PendingHomework {
+        match self {
+            Self::Pending(task) => task.clone(),
+            Self::Linked(lesson) => PendingHomework {
+                id,
+                title: lesson.title.clone(),
+                date: Some(lesson.date),
+                body: lesson.homework.clone(),
+                completed: lesson.homework_completed,
+            },
+        }
+    }
+}
+
+fn homework(data: &SchoolData) -> impl Iterator<Item = (RecordId, Homework<'_>)> {
+    data.pending_homework
+        .iter()
+        .map(|task| (task.id, Homework::Pending(task)))
+        .chain(
+            data.lessons
+                .iter()
+                .filter_map(|lesson| Some((lesson.homework_id?, Homework::Linked(lesson)))),
+        )
+}
+
+fn records<'a>(data: &'a SchoolData, moved: &BTreeSet<RecordId>) -> BTreeMap<Key, Record<'a>> {
     data.lessons
         .iter()
-        .map(|lesson| (Key::Lesson(lesson.id), Record::Lesson(lesson)))
+        .map(|lesson| {
+            let record = if lesson.homework_id.is_some_and(|id| moved.contains(&id)) {
+                let mut stripped = lesson.clone();
+                stripped.homework_id = None;
+                stripped.homework.clear();
+                stripped.homework_completed = false;
+                Cow::Owned(stripped)
+            } else {
+                Cow::Borrowed(lesson)
+            };
+            (Key::Lesson(lesson.id), Record::Lesson(record))
+        })
         .chain(
-            data.pending_homework
-                .iter()
-                .map(|task| (Key::Task(task.id), Record::Task(task))),
+            homework(data)
+                .filter(|(id, task)| task.placement().is_none() || moved.contains(id))
+                .map(|(id, task)| (Key::Task(id), Record::Task(task))),
         )
         .chain(
             data.days
@@ -245,7 +317,7 @@ pub struct Delta {
 }
 
 impl Delta {
-    fn compare(&mut self, from: Option<Record<'_>>, to: Option<Record<'_>>) {
+    fn compare(&mut self, from: Option<&Record<'_>>, to: Option<&Record<'_>>) {
         match (from, to) {
             (None, Some(_)) => self.added += 1,
             (Some(_), None) => self.deleted += 1,
@@ -269,10 +341,10 @@ struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
-    fn for_side(&self, side: Side) -> Option<Record<'a>> {
+    fn for_side(&self, side: Side) -> Option<&Record<'a>> {
         match side {
-            Side::Local => self.local,
-            Side::Incoming => self.incoming,
+            Side::Local => self.local.as_ref(),
+            Side::Incoming => self.incoming.as_ref(),
         }
     }
 }
@@ -301,10 +373,26 @@ impl<'a> MergePlan<'a> {
         if local.checkpoint != expected || incoming.checkpoint != expected {
             return Err(Error::DifferentCheckpoint);
         }
-        let left = records(&local.document);
-        let right = records(&incoming.document);
+        let mut placements = BTreeMap::new();
+        let mut moved = BTreeSet::new();
+        for document in [&local.document, &incoming.document]
+            .into_iter()
+            .chain(base.map(|state| &state.document))
+        {
+            for (id, task) in homework(document) {
+                let placement = task.placement();
+                if placements
+                    .insert(id, placement)
+                    .is_some_and(|old| old != placement)
+                {
+                    moved.insert(id);
+                }
+            }
+        }
+        let mut left = records(&local.document, &moved);
+        let mut right = records(&incoming.document, &moved);
         let previous = base
-            .map(|state| records(&state.document))
+            .map(|state| records(&state.document, &moved))
             .unwrap_or_default();
         let keys: BTreeSet<_> = left
             .keys()
@@ -322,9 +410,11 @@ impl<'a> MergePlan<'a> {
         let local_snapshot = local;
         let incoming_snapshot = incoming;
         for key in keys {
-            let local = left.get(&key).copied();
-            let incoming = right.get(&key).copied();
-            let previous = previous.get(&key).copied();
+            let local_record = left.remove(&key);
+            let incoming_record = right.remove(&key);
+            let local = local_record.as_ref();
+            let incoming = incoming_record.as_ref();
+            let previous = previous.get(&key);
             let restores_deleted_record = base.is_some_and(|state| {
                 state.deleted.contains(&key) ||
                     [local, incoming].into_iter().any(|record| {
@@ -350,6 +440,24 @@ impl<'a> MergePlan<'a> {
             } else if incoming == previous {
                 review.outgoing.compare(incoming, local);
                 Some(Side::Local)
+            } else if let (Some(Record::Task(a)), Some(Record::Task(b))) = (local, incoming)
+                && previous.is_none()
+            {
+                match (a, b) {
+                    (Homework::Pending(pending), Homework::Linked(linked))
+                        if Homework::same_assignment(pending, linked) =>
+                    {
+                        review.incoming.compare(local, incoming);
+                        Some(Side::Incoming)
+                    }
+                    (Homework::Linked(linked), Homework::Pending(pending))
+                        if Homework::same_assignment(pending, linked) =>
+                    {
+                        review.outgoing.compare(incoming, local);
+                        Some(Side::Local)
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -357,8 +465,8 @@ impl<'a> MergePlan<'a> {
             entries.insert(
                 key,
                 Entry {
-                    local,
-                    incoming,
+                    local: local_record,
+                    incoming: incoming_record,
                     proposed,
                 },
             );
@@ -396,7 +504,8 @@ impl<'a> MergePlan<'a> {
             .ok_or(Error::InvalidDecisions)?;
         match entry.for_side(side) {
             Some(Record::Lesson(record)) => serde_json::to_value(record),
-            Some(Record::Task(record)) => serde_json::to_value(record),
+            Some(Record::Task(Homework::Pending(task))) => serde_json::to_value(task),
+            Some(Record::Task(Homework::Linked(lesson))) => serde_json::to_value(lesson),
             Some(Record::Day(record)) => serde_json::to_value(record),
             Some(Record::Plan(record)) => serde_json::to_value(record),
             None => return Ok(None),
@@ -425,22 +534,27 @@ impl<'a> MergePlan<'a> {
             return Err(Error::InvalidDecisions);
         }
         let mut document = SchoolData::default();
+        let mut assignments = Vec::new();
         for (key, entry) in &self.entries {
             let choice = entry
                 .proposed
                 .or_else(|| choices.get(key).copied())
                 .ok_or(Error::MissingDecisions)?;
             match entry.for_side(choice) {
-                Some(Record::Lesson(lesson)) => document.lessons.push(lesson.clone()),
-                Some(Record::Task(task)) => document.pending_homework.push(task.clone()),
+                Some(Record::Lesson(lesson)) => document.lessons.push(lesson.as_ref().clone()),
+                Some(Record::Task(task)) => {
+                    if let Key::Task(id) = key {
+                        assignments.push((*id, *task));
+                    }
+                }
                 Some(Record::Plan(record)) => {
                     if let Key::Plan(id) = key {
-                        document.planner.insert(*id, record.clone());
+                        document.planner.insert(*id, (*record).clone());
                     }
                 }
                 Some(Record::Day(options)) => {
                     if let Key::Day(day) = key {
-                        document.days.insert(*day, *options);
+                        document.days.insert(*day, **options);
                     }
                 }
                 None => {}
@@ -457,8 +571,27 @@ impl<'a> MergePlan<'a> {
         for id in restored {
             document.suppress_occurrence(id, false);
         }
-        // Independent edits can still overlap or assign the same homework ID
-        // to two places. Reject the whole candidate through the existing format validator.
+        let lesson_indices: BTreeMap<_, _> = document
+            .lessons
+            .iter()
+            .enumerate()
+            .map(|(index, lesson)| (lesson.id, index))
+            .collect();
+        for (id, assignment) in assignments {
+            let task = assignment.pending(id);
+            if let Some(index) = assignment
+                .placement()
+                .and_then(|id| lesson_indices.get(&id))
+                && document.lessons[*index].homework_id.is_none()
+            {
+                let lesson = &mut document.lessons[*index];
+                lesson.homework_id = Some(id);
+                lesson.homework = task.body;
+                lesson.homework_completed = task.completed;
+            } else {
+                document.pending_homework.push(task);
+            }
+        }
         let document = validate_document(document)?;
         let mut deleted = self
             .base

@@ -323,18 +323,58 @@ fn rejects_bad_protocol_format_ids_and_merges_that_would_break_invariants() {
             .resolve(&BTreeMap::new()),
         Err(Error::InvalidSchedule(_))
     ));
+}
 
-    let mut attached = lesson(10, 8);
-    attached["homework_id"] = json!(id(40));
-    attached["homework"] = json!("Упражнение 1");
-    let local = snapshot(1, None, &document(vec![attached], vec![]));
-    let remote = snapshot(2, None, &document(vec![], vec![task(40)]));
-    assert!(matches!(
-        MergePlan::compare(None, &local, &remote)
-            .unwrap()
-            .resolve(&BTreeMap::new()),
-        Err(Error::InvalidSchedule(_))
-    ));
+fn with_homework(mut lesson: Value, body: &str) -> Value {
+    lesson["homework_id"] = json!(id(40));
+    lesson["homework"] = json!(body);
+    lesson
+}
+
+#[test]
+fn syncing_same_homework_keeps_one_assignment_and_its_lesson() {
+    let linked = document(vec![with_homework(lesson(10, 8), "Упражнение 1")], vec![]);
+    let separate = document(vec![], vec![task(40)]);
+    let desktop = snapshot(1, None, &linked);
+    let phone = snapshot(2, None, &separate);
+    let merged = review(&desktop, &phone, None);
+    let decoded: Value = serde_json::from_slice(&merged.encode().unwrap()).unwrap();
+    let swapped = serde_json::to_value(review(&phone, &desktop, None)).unwrap();
+    assert_eq!(decoded["document"], swapped["document"]);
+    assert_eq!(decoded["deleted"], swapped["deleted"]);
+    assert_eq!(
+        decoded["document"]["lessons"][0]["homework_id"],
+        json!(id(40))
+    );
+    assert_eq!(decoded["document"]["pending_homework"], json!([]));
+}
+
+#[test]
+fn moving_homework_and_editing_it_offline_requires_one_choice() {
+    let original = document(vec![lesson(10, 8)], vec![task(40)]);
+    let base = review(
+        &snapshot(1, None, &original),
+        &snapshot(2, None, &original),
+        None,
+    );
+    let linked = document(vec![with_homework(lesson(10, 8), "Упражнение 1")], vec![]);
+    let mut edited = task(40);
+    edited["body"] = json!("Упражнение 2");
+    edited["completed"] = json!(true);
+    let separate = document(vec![lesson(10, 8)], vec![edited]);
+    let local = snapshot(1, Some(base.id()), &linked);
+    let incoming = snapshot(2, Some(base.id()), &separate);
+    let plan = MergePlan::compare(Some(&base), &local, &incoming).unwrap();
+    let key = Key::Task(id(40));
+    assert_eq!(plan.conflicts().collect::<Vec<_>>(), vec![&key]);
+    for (side, expected) in [(Side::Local, &linked), (Side::Incoming, &separate)] {
+        let merged = plan
+            .resolve(&BTreeMap::from([(key.clone(), side)]))
+            .unwrap();
+        let a = merged.schedule_for(&local, &linked).unwrap().unwrap();
+        let b = merged.schedule_for(&incoming, &separate).unwrap().unwrap();
+        assert!(&a == expected && &b == expected);
+    }
 }
 
 #[test]

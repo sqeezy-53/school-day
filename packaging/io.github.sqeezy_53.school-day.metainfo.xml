@@ -27,6 +27,12 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.2" date="2026-12-02">
+      <description>
+        <p>Fixed synchronization when the same homework is linked to a lesson on one device and stored separately on another.</p>
+        <p xml:lang="ru">Исправлена синхронизация задания, привязанного к уроку на одном устройстве и сохранённого отдельно на другом.</p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-12-02">
       <description>
         <p>Fixed QR pairing while automatic synchronization is active and widened the synchronization dialog.</p>
