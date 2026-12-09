@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal object Core {
@@ -20,6 +21,7 @@ internal object Core {
     }
 
     external fun execute(document: ByteArray, command: ByteArray): ByteArray
+    external fun attachments(directory: String, command: String): String
     external fun lanBegin(): Long
     external fun lanInviteValid(code: String): Boolean
     external fun lanEnd(operation: Long)
@@ -71,12 +73,14 @@ private fun InputStream.bounded(): ByteArray = use { input ->
     bytes.toByteArray()
 }
 
-private fun AtomicFile.store(bytes: ByteArray) {
+private fun AtomicFile.store(bytes: ByteArray) = store { it.write(bytes) }
+
+private fun AtomicFile.store(write: (FileOutputStream) -> Unit) {
     val target = baseFile.toPath()
     val temporary = Files.createTempFile(target.parent, ".school-day-", ".tmp")
     try {
         FileOutputStream(temporary.toFile()).use { out ->
-            out.write(bytes)
+            write(out)
             out.fd.sync()
         }
         Files.move(
@@ -115,24 +119,11 @@ class Store(val app: Application) : AndroidViewModel(app) {
         private set
 
     private val prefs = app.getSharedPreferences("display", 0)
-    val deviceId: String =
-        prefs.getString("device", null)
-            ?: java.util.UUID.randomUUID().toString().also {
-                prefs.edit().putString("device", it).apply()
-            }
     var dark by mutableStateOf(prefs.getBoolean("dark", false))
         private set
 
     var rooms by mutableStateOf(prefs.getBoolean("rooms", true))
         private set
-
-    var systemColors by mutableStateOf(prefs.getBoolean("system_colors", false))
-        private set
-
-    fun useSystemColors(value: Boolean) {
-        prefs.edit().putBoolean("system_colors", value).apply()
-        systemColors = value
-    }
 
     val hasSeenTour = prefs.getBoolean("tour_seen", false)
 
@@ -142,6 +133,10 @@ class Store(val app: Application) : AndroidViewModel(app) {
 
     fun clearFeedback() {
         message = ""
+    }
+
+    fun attachmentError(detail: String) {
+        message = detail
     }
 
     fun theme(value: Boolean) {
@@ -154,12 +149,17 @@ class Store(val app: Application) : AndroidViewModel(app) {
         rooms = value
     }
 
+    private val pendingFileActions = ArrayDeque<() -> Unit>()
+
     init {
         load()
     }
 
-    private fun work(block: () -> Unit) {
-        if (busy) return
+    private fun work(queueIfBusy: Boolean = false, block: () -> Unit) {
+        if (busy) {
+            if (queueIfBusy) pendingFileActions.addLast(block)
+            return
+        }
         lanRun?.takeIf { it.automatic }?.cancel()
         busy = true
         message = ""
@@ -169,7 +169,10 @@ class Store(val app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 main.post { message = e.localizedMessage ?: "Не удалось выполнить действие" }
             } finally {
-                main.post { busy = false }
+                main.post {
+                    busy = false
+                    pendingFileActions.removeFirstOrNull()?.let { work(block = it) }
+                }
             }
         }
     }
@@ -234,8 +237,6 @@ class Store(val app: Application) : AndroidViewModel(app) {
 
     var lanMode by mutableStateOf(LanMode.read(prefs))
         private set
-    var lanBackground by mutableStateOf(prefs.getBoolean("lan_background", false))
-        private set
     var lanQueued by mutableStateOf(false)
         private set
     private var retryDelay = 2_000L
@@ -250,14 +251,8 @@ class Store(val app: Application) : AndroidViewModel(app) {
         scheduleAutomatic(0)
     }
 
-    fun changeLanBackground(value: Boolean) {
-        lanBackground = value
-        prefs.edit().putBoolean("lan_background", value).apply()
-        scheduleBackground()
-    }
-
     private fun scheduleBackground() {
-        if (!LanBackground.update(app, lanPaired && lanMode == LanMode.Automatic && lanBackground)) {
+        if (!LanBackground.update(app, lanPaired && lanMode == LanMode.Automatic)) {
             lanMessage = "Система не смогла запланировать фоновый обмен"
         }
     }
@@ -329,6 +324,10 @@ class Store(val app: Application) : AndroidViewModel(app) {
                 runCatching { readDocument(onlyIfChanged = true) }.onFailure {
                     main.post { if (lanRun == run) lanMessage = "Откройте расписание повторно" }
                 }
+            }
+            if (reply.getOrNull()?.optBoolean("supports_files") == true && !run.stopped &&
+                outcome in setOf("unchanged", "applied", "receipt")) {
+                LanRuntime.files.execute { runCatching { syncAttachments(app) } }
             }
             val latest = reply.getOrNull() ?: if (!run.automatic) {
                 runCatching { lanCommand("info") }.getOrNull()
@@ -403,14 +402,49 @@ class Store(val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun edit(cmd: JSONObject, saved: () -> Unit = {}) = work {
+    fun reorderDay(
+        date: String,
+        lessons: List<JSONObject>,
+        order: List<String>,
+    ) {
+        val expected = lessons.map { lesson ->
+            obj("id" to lesson.getString("id"), "time" to lesson.getString("time"), "end" to lesson.getString("end"))
+        }
+        edit(obj(
+            "op" to "reorder_day", "date" to date,
+            "expected" to JSONArray(expected), "order" to JSONArray(order),
+        ))
+    }
+
+    fun edit(
+        cmd: JSONObject,
+        files: List<String> = emptyList(),
+        removedFiles: List<String> = emptyList(),
+        saved: () -> Unit = {},
+    ) = work {
         check(view != null) { "Сначала откройте расписание" }
         val previous = bytes
         val result = call(previous, cmd)
         val cleanup = cmd.optString("op") == "clear_completed"
         storeDocument(result)
         cleanupCheckpoint = if (cleanup) previous else null
-        show(result, if (cleanup) "Выполненные задания удалены" else "Сохранено")
+        val failures = removedFiles.mapNotNull { id ->
+            runCatching { attachmentAction(app, obj("op" to "remove", "id" to id)) }
+                .exceptionOrNull()?.let { it.localizedMessage ?: "Не удалось удалить вложение" }
+        } + files.mapNotNull { uri ->
+            try {
+                importAttachment(app, result.getString("saved_owner"), Uri.parse(uri))
+                null
+            } catch (error: Exception) {
+                error.localizedMessage ?: "Не удалось добавить вложение"
+            }
+        }
+        show(result, when {
+            failures.isNotEmpty() -> "Задание сохранено. " + failures.joinToString(". ")
+            cmd.optString("op") == "reorder_day" -> ""
+            cleanup -> "Выполненные задания удалены"
+            else -> "Сохранено"
+        })
         main.post(saved)
     }
 
@@ -422,7 +456,7 @@ class Store(val app: Application) : AndroidViewModel(app) {
         show(restored, "Выполненные задания восстановлены")
     }
 
-    fun backup() = work {
+    fun backup() = work(queueIfBusy = true) {
         check(view != null) { "Сначала откройте расписание" }
         AtomicFile(File(app.filesDir, "manual-backup-${java.util.UUID.randomUUID()}.json"))
             .store(bytes)
@@ -432,7 +466,7 @@ class Store(val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun inspectBackup() = work {
+    fun inspectBackup() = work(queueIfBusy = true) {
         val backup = newestBackup() ?: throw IOException("Резервных копий пока нет")
         val result = call(backup.inputStream().bounded(), obj("op" to "open"))
         main.post { preview = result }
@@ -450,7 +484,7 @@ class Store(val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun inspect(uri: Uri) = work {
+    fun inspect(uri: Uri) = work(queueIfBusy = true) {
         val input =
             app.contentResolver.openInputStream(uri) ?: throw IOException("Не удалось открыть файл")
         val result = call(input.bounded(), obj("op" to "open"))
@@ -463,10 +497,17 @@ class Store(val app: Application) : AndroidViewModel(app) {
 
     fun importData() {
         val next = preview ?: return
-        work {
-            val protected = currentFile() ?: bytes
-            AtomicFile(File(app.filesDir, "before-import-${java.util.UUID.randomUUID()}.json"))
-                .store(protected)
+        work(queueIfBusy = true) {
+            if (preview !== next) return@work
+            val backup = AtomicFile(File(app.filesDir, "before-import-${java.util.UUID.randomUUID()}.json"))
+            val original = try {
+                file.openRead()
+            } catch (e: FileNotFoundException) {
+                if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) throw e
+                null
+            }
+            if (original == null) backup.store(bytes)
+            else original.use { input -> backup.store { output -> input.copyTo(output) } }
             storeDocument(next)
             cleanupCheckpoint = null
             main.post { preview = null }
@@ -474,7 +515,7 @@ class Store(val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun export(uri: Uri) = work {
+    fun export(uri: Uri) = work(queueIfBusy = true) {
         check(view != null) { "Нет доступных данных" }
         (app.contentResolver.openOutputStream(uri, "wt")
                 ?: throw IOException("Не удалось создать файл"))

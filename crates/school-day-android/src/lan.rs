@@ -122,6 +122,7 @@ pub extern "system" fn Java_io_github_sqeezy53_schoolday_Core_lanCommand(
         let profile = Profile::open(directory).map_err(|err| err.to_string())?;
         let mut status = None;
         let mut result = None;
+        let mut supports_files = false;
         match action.as_str() {
             "info" => {}
             "address" => {
@@ -142,7 +143,7 @@ pub extern "system" fn Java_io_github_sqeezy53_schoolday_Core_lanCommand(
                 profile.revoke().map_err(|err| err.to_string())?;
                 status = Some("Устройство отключено");
             }
-            "pair" | "sync" | "auto" => {
+            "pair" | "sync" | "auto" | "files" => {
                 let cancel = operations()
                     .lock()
                     .ok()
@@ -158,6 +159,10 @@ pub extern "system" fn Java_io_github_sqeezy53_schoolday_Core_lanCommand(
                         })
                         .map_err(|err| err.to_string())?;
                     status = Some("Компьютер подключён");
+                } else if action == "files" {
+                    profile
+                        .sync_files(cancel)
+                        .map_err(|error| error.to_string())?;
                 } else {
                     let mode = if action == "auto" {
                         SessionMode::Automatic
@@ -165,14 +170,19 @@ pub extern "system" fn Java_io_github_sqeezy53_schoolday_Core_lanCommand(
                         SessionMode::Interactive
                     };
                     let outcome = profile
-                        .join_in(cancel, mode, |review, choices| {
-                            let answer = ask(
-                                &mut env,
-                                &observer,
-                                json!({"type":"review","review":review,"choices":choices}),
-                            )?;
-                            serde_json::from_str(&answer).ok()
-                        })
+                        .join_detecting_files(
+                            cancel,
+                            mode,
+                            |review, choices| {
+                                let answer = ask(
+                                    &mut env,
+                                    &observer,
+                                    json!({"type":"review","review":review,"choices":choices}),
+                                )?;
+                                serde_json::from_str(&answer).ok()
+                            },
+                            &mut supports_files,
+                        )
                         .map_err(|err| err.to_string())?;
                     let (kind, message) = match outcome {
                         Outcome::Synchronized | Outcome::Resumed => ("applied", "Синхронизировано"),
@@ -198,6 +208,7 @@ pub extern "system" fn Java_io_github_sqeezy53_schoolday_Core_lanCommand(
                 else { profile.needs_sync().map_err(|err| err.to_string())? },
             "result": result,
             "message": status,
+            "supports_files": supports_files,
         }))
     }));
     let response = match result {

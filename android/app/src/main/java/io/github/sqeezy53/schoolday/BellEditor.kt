@@ -116,7 +116,7 @@ internal fun BellEditor(initial: JSONObject, store: Store, close: () -> Unit) {
                                     "breaks" to JSONArray(breaks.map(String::toInt)),
                                 ),
                         ),
-                        close,
+                        saved = close,
                     )
                 },
             ) {

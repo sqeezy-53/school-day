@@ -128,6 +128,206 @@ class PlannerPhoneTest {
         generateSequence(node) { it.parent }.any { it.isSelected }
     }
 
+    private fun dragLesson(from: String, to: String) {
+        val start = Rect().apply { find(from).first().getBoundsInScreen(this) }
+        val end = Rect().apply { find(to).first().getBoundsInScreen(this) }
+        val clock = android.os.SystemClock.uptimeMillis()
+        fun inject(action: Int, x: Float, y: Float) {
+            val event = android.view.MotionEvent.obtain(
+                clock, android.os.SystemClock.uptimeMillis(), action, x, y, 0,
+            )
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                assertTrue(automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        val x = start.centerX().toFloat()
+        inject(android.view.MotionEvent.ACTION_DOWN, x, start.centerY().toFloat())
+        Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 150)
+        for (frame in 1..10) {
+            val y = start.centerY() + (end.centerY() - start.centerY() - 10) * frame / 10f
+            inject(android.view.MotionEvent.ACTION_MOVE, x, y)
+            Thread.sleep(16)
+        }
+        val beforeDrop = document().toString()
+        Thread.sleep(240)
+        snap("drag-in-progress")
+        assertEquals(beforeDrop, document().toString())
+        inject(android.view.MotionEvent.ACTION_UP, x, end.centerY().toFloat())
+    }
+
+    @Test
+    fun rescheduleDayAndAddShortLesson() {
+        assertTrue(app.packageName.endsWith(".qa"))
+        val date = LocalDate.now().toString()
+        val before = document().list("lessons").filter { it.value("date") == date }
+        assertEquals(2, before.size)
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        try {
+            until { before.all { find(it.value("title")).isNotEmpty() } }
+            assertTrue(find("Порядок и время").isEmpty())
+            dragLesson(before[1].value("title"), before[0].value("title"))
+            until {
+                val day = document().list("lessons").filter { it.value("date") == date }
+                day[0].value("id") == before[1].value("id") && day[0].value("time") == "08:00:00"
+            }
+            click(before[1].value("title")) { find("Изменить урок").isNotEmpty() }
+            until { find("Изменение начала сдвинет остальные уроки этого дня.").isNotEmpty() }
+            fill("Начало", "08:20")
+            until { find("08:20").isNotEmpty() }
+            snap("first-lesson")
+            reveal("Сохранить")
+            click("Сохранить")
+            until {
+                val day = document().list("lessons").filter { it.value("date") == date }
+                day[0].value("id") == before[1].value("id") && day[0].value("time") == "08:20:00" &&
+                    day[1].value("id") == before[0].value("id") && day[1].value("time") == "09:10:00"
+            }
+            until { find("Изменить урок").isEmpty() && find(before[0].value("title")).isNotEmpty() }
+            click(before[0].value("title")) { find("Изменить урок").isNotEmpty() }
+            assertTrue(find("Изменение начала сдвинет остальные уроки этого дня.").isEmpty())
+            fill("Начало", "09:15")
+            reveal("Сохранить")
+            click("Сохранить")
+            until {
+                val day = document().list("lessons").filter { it.value("date") == date }
+                day[0].value("time") == "08:20:00" && day[1].value("time") == "09:15:00"
+            }
+            click("Настройки дня") { find("Сокращённый день").isNotEmpty() }
+            click("Сокращённый день")
+            fill("Минут на урок", "25")
+            click("Сохранить")
+            until { document().optJSONObject("days")?.optJSONObject(date)?.optInt("short_minutes") == 25 }
+            reveal("Урок")
+            click("Урок") { find("Новый урок").isNotEmpty() }
+            fill("Предмет", "Тестовый урок")
+            snap("short-lesson")
+            click("Сохранить")
+            until {
+                document().list("lessons").any {
+                    it.value("title") == "Тестовый урок" && it.value("date") == date &&
+                        java.time.Duration.between(
+                            java.time.LocalTime.parse(it.value("time")),
+                            java.time.LocalTime.parse(it.value("end"))
+                        ).toMinutes() == 25L
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun pinchPhoto(enlarge: Boolean) {
+        val window = Rect().apply { automation.rootInActiveWindow!!.getBoundsInScreen(this) }
+        val centerX = window.exactCenterX()
+        val centerY = window.exactCenterY()
+        val near = window.width() * .10f
+        val far = window.width() * .29f
+        val from = if (enlarge) near else far
+        val to = if (enlarge) far else near
+        val started = android.os.SystemClock.uptimeMillis()
+        val pointers = Array(2) { index ->
+            android.view.MotionEvent.PointerProperties().apply {
+                id = index
+                toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        fun send(action: Int, count: Int, span: Float) {
+            val positions = Array(count) { index ->
+                android.view.MotionEvent.PointerCoords().apply {
+                    x = centerX + if (index == 0) -span else span
+                    y = centerY
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = android.view.MotionEvent.obtain(
+                started, android.os.SystemClock.uptimeMillis(), action, count,
+                pointers, positions, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            try {
+                assertTrue(automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        send(android.view.MotionEvent.ACTION_DOWN, 1, from)
+        send(android.view.MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 2, from)
+        for (frame in 1..16) {
+            send(android.view.MotionEvent.ACTION_MOVE, 2, from + (to - from) * frame / 16f)
+            Thread.sleep(16)
+        }
+        send(android.view.MotionEvent.ACTION_POINTER_UP or (1 shl 8), 2, to)
+        send(android.view.MotionEvent.ACTION_UP, 1, to)
+        Thread.sleep(300)
+    }
+
+    @Test
+    fun opensLessonPhotoAndShowsHomeworkAttachmentAction() {
+        assertTrue(app.packageName.endsWith(".qa"))
+        val source = document().list("lessons").first { it.value("date") == LocalDate.now().toString() }
+        val owner = source.getString("id")
+        val photo = File(app.cacheDir, "Листок.png")
+        val bitmap = Bitmap.createBitmap(720, 980, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.rgb(252, 248, 239))
+        val paper = android.graphics.Canvas(bitmap)
+        val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(29, 80, 95)
+            textSize = 44f
+        }
+        paper.drawText("Домашнее задание", 62f, 115f, ink)
+        ink.textSize = 30f
+        paper.drawText("Алгебра", 62f, 182f, ink)
+        ink.strokeWidth = 2f
+        ink.color = android.graphics.Color.rgb(158, 177, 174)
+        for (line in 0..10) {
+            val y = 250f + line * 56f
+            paper.drawLine(62f, y, 652f, y, ink)
+        }
+        try {
+            photo.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            bitmap.recycle()
+        }
+        importAttachment(app, owner, android.net.Uri.fromFile(photo))
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        try {
+            until { find("Листок.png").isNotEmpty() }
+            assertTrue(find("Добавить вложение").isEmpty())
+            snap("lesson-attachments")
+            click("Листок.png") { find("Закрыть фото").isNotEmpty() }
+            assertTrue(find("Вложения").isEmpty())
+            until { find("Листок.png").size >= 2 && find("Изображение недоступно").isEmpty() }
+            snap("attachment-photo")
+            pinchPhoto(enlarge = true)
+            snap("attachment-photo-zoom")
+            pinchPhoto(enlarge = false)
+            snap("attachment-photo-reduced")
+            assertTrue(find("Вписать").isEmpty())
+            click("Закрыть фото")
+            click("ДЗ", bottomBar = true) { find("Задание").isNotEmpty() }
+            click("Задание") { find("Новое задание").isNotEmpty() }
+            reveal("Добавить вложение")
+            assertEquals(1, find("Добавить вложение").size)
+            assertTrue(find("Вложения").isEmpty())
+            snap("homework-attachment-draft")
+        } finally {
+            val files = attachmentAction(app, obj("op" to "list", "owner" to owner)).list("files")
+            for (file in files.filter { it.value("name") == photo.name }) {
+                attachmentAction(app, obj("op" to "remove", "id" to file.value("id")))
+            }
+            instrumentation.runOnMainSync { activity.finish() }
+            photo.delete()
+        }
+    }
+
     @Test
     fun plannerAndModularDesign() {
         assertTrue("Only the separate QA profile", app.packageName.endsWith(".qa"))

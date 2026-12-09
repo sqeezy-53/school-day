@@ -1,5 +1,5 @@
+<!-- School Day -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round"
-        android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M3,10A9,9 0,0 1,19.5 6.3L21,9M21,3V9H15M21,14A9,9 0,0 1,4.5 17.7L3,15M3,21V15H9"/>
+    android:width="24dp" android:height="24dp" android:viewportWidth="14" android:viewportHeight="14">
+    <path android:fillColor="#000000" android:pathData="M7 1.25a5.75 5.75 0 0 1 4.53 2.2l.08-.98a.8.8 0 1 1 1.6.13l-.25 3.02a.8.8 0 0 1-.86.73l-3.02-.25a.8.8 0 0 1 .13-1.6l1.22.1A4.15 4.15 0 0 0 2.85 7a.8.8 0 1 1-1.6 0A5.75 5.75 0 0 1 7 1.25zM1.04 8.38a.8.8 0 0 1 .86-.73l3.02.25a.8.8 0 0 1-.13 1.6l-1.22-.1A4.15 4.15 0 0 0 11.15 7a.8.8 0 1 1 1.6 0 5.75 5.75 0 0 1-10.28 3.55l-.08.98a.8.8 0 0 1-1.6-.13z" />
 </vector>

@@ -32,7 +32,6 @@ impl Mode {
 #[serde(default)]
 struct Preferences {
     mode: Mode,
-    background: bool,
 }
 
 #[derive(Clone)]
@@ -106,9 +105,7 @@ impl Host {
     }
 
     pub fn background(&self) -> bool {
-        Self::background_available()
-            && self.mode() == Mode::Automatic
-            && self.0.preferences.get().background
+        Self::background_available() && self.mode() == Mode::Automatic
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
@@ -124,12 +121,6 @@ impl Host {
         self.stop();
         self.start();
         Ok(())
-    }
-
-    pub fn set_background(&self, value: bool) -> Result<(), String> {
-        let mut next = self.0.preferences.get();
-        next.background = value;
-        self.set_preferences(next)
     }
 
     fn set_preferences(&self, preferences: Preferences) -> Result<(), String> {

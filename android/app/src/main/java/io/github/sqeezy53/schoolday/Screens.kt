@@ -1,13 +1,14 @@
 package io.github.sqeezy53.schoolday
 
 import android.animation.ValueAnimator
-import android.os.Build
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
@@ -230,62 +233,97 @@ internal fun ScheduleScreen(
     rooms: Boolean,
     tour: MobileStep?,
     onDay: () -> Unit,
+    canReorder: Boolean,
+    onReorder: (List<String>) -> Unit,
     onWeek: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (JSONObject) -> Unit,
+    attachmentCatalog: Map<String, List<JSONObject>>,
+    onAttachments: (JSONObject) -> Unit,
     onDelete: (JSONObject) -> Unit,
 ) {
+    val byId = remember(lessons) { lessons.associateBy { it.getString("id") } }
+    val ids = remember(byId) { byId.keys.toList() }
+    val reorder = rememberLessonReorder(ids)
+    LaunchedEffect(canReorder, ids) {
+        if (canReorder) reorder.reset(ids)
+    }
     val current = LocalDate.parse(date)
     val remote = day.optBoolean("remote")
     val minutes = day.optInt("short_minutes")
-    LazyColumn(
-        modifier,
-        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item {
-            PlannerBar(week = false, onMode = onWeek)
-            Spacer(Modifier.height(12.dp))
-            WeekdayTabs(current, onDate)
-            Spacer(Modifier.height(8.dp))
-            DateModule(date, onDate, if (tour == MobileStep.Date) Modifier.guideOutline(moduleShape) else Modifier,
-                prominent = true)
-            TextButton(
-                onClick = onDay,
-                modifier = if (tour == MobileStep.Day) Modifier.guideOutline(moduleShape) else Modifier,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                SchoolIcon(R.drawable.ic_day, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(when {
-                    remote -> "Дистант"
-                    minutes > 0 -> "$minutes мин"
-                    else -> "Настройки дня"
-                })
-            }
-        }
-        if (tour == MobileStep.Lesson) item {
-            AddLessonButton(onAdd, Modifier.guideOutline(CircleShape))
-        }
-        if (lessons.isEmpty() && tour == null)
+    Box(modifier.clipToBounds()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = reorder.list,
+            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             item {
-                EmptyState(
-                    R.drawable.ic_calendar,
-                    "На эту дату уроков нет",
-                    "Чтобы начать, нажмите «Урок».",
+                PlannerBar(week = false, onMode = onWeek)
+                Spacer(Modifier.height(12.dp))
+                WeekdayTabs(current, onDate)
+                Spacer(Modifier.height(8.dp))
+                DateModule(date, onDate, if (tour == MobileStep.Date) Modifier.guideOutline(moduleShape) else Modifier,
+                    prominent = true)
+                TextButton(
+                    onClick = onDay,
+                    modifier = if (tour == MobileStep.Day) Modifier.guideOutline(moduleShape) else Modifier,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    SchoolIcon(R.drawable.ic_day, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(when {
+                        remote -> "Дистант"
+                        minutes > 0 -> "$minutes мин"
+                        else -> "Настройки дня"
+                    })
+                }
+            }
+            if (tour == MobileStep.Lesson) item {
+                AddLessonButton(onAdd, Modifier.guideOutline(CircleShape))
+            }
+            if (lessons.isEmpty() && tour == null)
+                item {
+                    EmptyState(
+                        R.drawable.ic_calendar,
+                        "На эту дату уроков нет",
+                        "Чтобы начать, нажмите «Урок».",
+                    )
+                }
+            itemsIndexed(reorder.order, key = { _, id -> id }) { index, id ->
+                val lesson = byId.getValue(id)
+                LessonRow(
+                    reorderRow(reorder, id, index, canReorder && tour == null, onReorder),
+                    index + 1,
+                    lesson,
+                    ends?.optString(lesson.getString("id")).orEmpty(),
+                    rooms && !remote,
+                    { onEdit(lesson) },
+                    { onDelete(lesson) },
+                    attachmentCatalog,
+                    onAttachments,
                 )
             }
-        itemsIndexed(lessons, key = { _, lesson -> lesson.getString("id") }) { index, lesson ->
+            if (tour != MobileStep.Lesson) item { AddLessonButton(onAdd) }
+        }
+        val active = reorder.dragged
+        if (active != null) {
+            val lesson = byId.getValue(active)
             LessonRow(
-                index + 1,
+                Modifier.fillMaxWidth().graphicsLayer {
+                    translationY = reorder.top - reorder.list.layoutInfo.viewportStartOffset
+                    shape = moduleShape
+                    shadowElevation = 6.dp.toPx()
+                }.clearAndSetSemantics {},
+                reorder.order.indexOf(active) + 1,
                 lesson,
-                ends?.optString(lesson.getString("id")).orEmpty(),
+                ends?.optString(active).orEmpty(),
                 rooms && !remote,
-                { onEdit(lesson) },
-                { onDelete(lesson) },
+                {}, {},
+                attachmentCatalog,
+                {},
             )
         }
-        if (tour != MobileStep.Lesson) item { AddLessonButton(onAdd) }
     }
 }
 
@@ -300,12 +338,15 @@ private fun AddLessonButton(add: () -> Unit, modifier: Modifier = Modifier) {
 
 @Composable
 private fun LessonRow(
+    modifier: Modifier,
     number: Int,
     item: JSONObject,
     effectiveEnd: String,
     showRoom: Boolean,
     edit: () -> Unit,
     delete: () -> Unit,
+    attachmentCatalog: Map<String, List<JSONObject>>,
+    onAttachments: (JSONObject) -> Unit,
 ) {
     val opts = item.optJSONObject("options") ?: JSONObject()
     val replacement = opts.optString("replacement")
@@ -313,7 +354,7 @@ private fun LessonRow(
     val end = effectiveEnd.ifBlank { item.getString("end") }
     val time = "${item.getString("time").take(5)}–${end.take(5)}"
     val colors = MaterialTheme.colorScheme
-    ModuleCard {
+    ModuleCard(modifier) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = edit).padding(start = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -355,6 +396,8 @@ private fun LessonRow(
                         (if (item.optBoolean("homework_completed")) "ДЗ выполнено: " else "ДЗ: ") +
                             item.value("homework")
                     )
+                val owners = listOf(item.value("id"), item.value("homework_id")).filter(String::isNotBlank)
+                AttachmentLink(owners.flatMap { attachmentCatalog[it].orEmpty() }, onAttachments)
             }
             RecordMenu(edit, delete)
         }
@@ -447,6 +490,8 @@ internal fun HomeworkScreen(
     onAdd: () -> Unit,
     onClear: (Int) -> Unit,
     onEdit: (JSONObject) -> Unit,
+    attachmentCatalog: Map<String, List<JSONObject>>,
+    onAttachments: (JSONObject) -> Unit,
     onDone: (JSONObject, Boolean) -> Unit,
     onDelete: (JSONObject) -> Unit,
     highlightAdd: Boolean = false,
@@ -498,6 +543,8 @@ internal fun HomeworkScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 textDecoration = if (done) TextDecoration.LineThrough else null,
                             )
+                            val owners = taskAttachmentOwners(task)
+                            AttachmentLink(owners.flatMap { attachmentCatalog[it].orEmpty() }, onAttachments)
                         }
                         Checkbox(done, { onDone(task, it) }, enabled = enabled)
                         RecordMenu({ onEdit(task) }, { onDelete(task) })
@@ -539,7 +586,7 @@ internal fun PreferencesScreen(
     onSync: () -> Unit,
 ) {
     var about by rememberSaveable { mutableStateOf(false) }
-    var showDeviceId by rememberSaveable { mutableStateOf(false) }
+    var privacy by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
@@ -549,9 +596,7 @@ internal fun PreferencesScreen(
             PreferenceGroup("Оформление", R.drawable.ic_settings) {
                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Toggle("Тёмная тема", store.dark, store::theme)
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        Toggle("Цвета системы", store.systemColors, store::useSystemColors)
-                    }
+
                 }
             }
         }
@@ -561,7 +606,7 @@ internal fun PreferencesScreen(
                     Toggle("Показывать кабинеты", store.rooms, store::showRooms)
                 }
                 HorizontalDivider()
-                PreferenceAction("Расписание звонков", R.drawable.ic_calendar, canExport, action = onBells)
+                PreferenceAction("Расписание звонков", enabled = canExport, action = onBells)
             }
         }
         item {
@@ -577,39 +622,37 @@ internal fun PreferencesScreen(
             PreferenceGroup("Данные", R.drawable.ic_import) {
                 PreferenceAction(
                     "Импорт расписания и ДЗ",
-                    R.drawable.ic_import,
-                    !store.busy,
+                    enabled = !store.busy,
                     action = onImport,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Экспорт расписания и ДЗ",
-                    R.drawable.ic_export,
-                    canExport,
+                    enabled = canExport,
                     action = onExport,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Создать резервную копию",
-                    R.drawable.ic_add,
-                    canExport,
+                    enabled = canExport,
                     action = store::backup,
                 )
                 HorizontalDivider()
                 PreferenceAction(
                     "Восстановить последнюю копию",
-                    R.drawable.ic_import,
-                    store.canRestoreBackup && !store.busy,
+                    enabled = store.canRestoreBackup && !store.busy,
                     action = store::inspectBackup,
                 )
             }
         }
         item {
             PreferenceGroup("О приложении", R.drawable.ic_info) {
-                PreferenceAction("Как пользоваться", R.drawable.ic_info, true, action = onGuide)
+                PreferenceAction("Как пользоваться", enabled = true, action = onGuide)
+                HorizontalDivider()
+                PreferenceAction("Политика конфиденциальности", enabled = true) { privacy = true }
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("School Day") },
+                    headlineContent = { Text("Школьный день") },
                     supportingContent = { Text(BuildConfig.VERSION_NAME) },
                     colors =
                         ListItemDefaults.colors(
@@ -620,29 +663,28 @@ internal fun PreferencesScreen(
             }
         }
     }
+    if (privacy) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val policy = remember(context) {
+            context.assets.open("PRIVACY.txt").bufferedReader().use { it.readText() }
+        }
+        AlertDialog(
+            onDismissRequest = { privacy = false },
+            title = { Text("Политика конфиденциальности") },
+            text = { Text(policy, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { privacy = false }) { Text("Закрыть") } },
+        )
+    }
     if (about)
         AlertDialog(
             modifier = Modifier.fastPopupEntrance(),
-            onDismissRequest = {
-                about = false
-                showDeviceId = false
-            },
-            title = { Text("School Day") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Версия ${BuildConfig.VERSION_NAME}")
-                    if (showDeviceId) Text(store.deviceId)
-                    else
-                        TextButton(onClick = { showDeviceId = true }) {
-                            Text("Идентификатор устройства")
-                        }
-                }
-            },
+            onDismissRequest = { about = false },
+            title = { Text("Школьный день") },
+            text = { Text("Версия ${BuildConfig.VERSION_NAME}") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         about = false
-                        showDeviceId = false
                     }
                 ) {
                     Text("Готово")
@@ -690,7 +732,7 @@ private fun PreferenceGroup(
 @Composable
 internal fun PreferenceAction(
     title: String,
-    icon: Int,
+    icon: Int? = null,
     enabled: Boolean,
     subtitle: String? = null,
     action: () -> Unit,
@@ -705,8 +747,8 @@ internal fun PreferenceAction(
             )
         },
         supportingContent = subtitle?.let { { Text(it) } },
-        leadingContent = { SchoolIcon(icon, null) },
-        trailingContent = { SchoolIcon(R.drawable.ic_next, null) },
+        leadingContent = icon?.let { { SchoolIcon(it, null) } },
+        trailingContent = icon?.let { { SchoolIcon(R.drawable.ic_next, null) } },
         colors =
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.clickable(enabled = enabled, onClick = action),

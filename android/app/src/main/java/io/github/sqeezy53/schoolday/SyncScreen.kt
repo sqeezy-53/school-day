@@ -64,7 +64,7 @@ internal fun SyncScreen(store: Store) {
                     Text(
                         when {
                             store.lanMode == LanMode.Off -> "Обмен выключен."
-                            last == null -> "Для первого обмена нажмите «Синхронизировать» на обоих устройствах."
+                            last == null -> "Первый обмен ещё не выполнен."
                             store.lanQueued -> "Есть изменения для отправки."
                             else -> {
                                 val date = Instant.ofEpochSecond(last).atZone(ZoneId.systemDefault())
@@ -98,15 +98,13 @@ internal fun SyncScreen(store: Store) {
                         }
                     }
                 }
-                if (store.lanMode == LanMode.Automatic) {
-                    Toggle("Обмен в фоне", store.lanBackground, store::changeLanBackground)
-                }
                 TextButton(onClick = { network = !network }) { Text("Параметры сети") }
                 if (network) {
                     OutlinedTextField(
                         value = pcAddress,
                         onValueChange = { if (it.length <= 15) pcAddress = it },
                         label = { Text("Новый адрес компьютера") },
+                        shape = moduleShape,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -123,7 +121,7 @@ internal fun SyncScreen(store: Store) {
             ModuleCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Подключите компьютер", style = MaterialTheme.typography.titleMedium)
-                    Text("Подключите оба устройства к одной сети. На ПК откройте «Настройки» → «Синхронизация» → «Подключить телефон».")
+                    Text("Откройте QR-код в «Школьном дне» на компьютере в той же сети.")
                     Button(
                         onClick = {
                             scanError = ""
@@ -142,6 +140,7 @@ internal fun SyncScreen(store: Store) {
                             value = invite,
                             onValueChange = { if (it.length <= 240) invite = it },
                             label = { Text("Код сопряжения") },
+                            shape = moduleShape,
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

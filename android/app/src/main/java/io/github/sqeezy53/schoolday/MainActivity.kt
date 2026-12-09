@@ -34,7 +34,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.Duration
@@ -42,6 +41,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter.ISO_LOCAL_TIME
 import org.json.JSONObject
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private val store by viewModels<Store>()
@@ -60,15 +60,7 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = SystemBarStyle.auto(0, 0) { dark },
                 )
             }
-            val context = LocalContext.current
-            val scheme =
-                when {
-                    store.systemColors && Build.VERSION.SDK_INT >= 31 ->
-                        if (dark) dynamicDarkColorScheme(context)
-                        else dynamicLightColorScheme(context)
-                    dark -> nightColors
-                    else -> dayColors
-                }
+            val scheme = if (dark) nightColors else dayColors
             MaterialTheme(colorScheme = scheme, typography = moduleTypography, shapes = moduleShapes) {
                 StartupScene(ready = !store.busy, animate = animate) { App(store) }
             }
@@ -237,6 +229,8 @@ private fun App(store: Store) {
     var week by rememberSaveable { mutableStateOf(false) }
     var backpack by rememberSaveable { mutableStateOf(false) }
     var template by rememberSaveable { mutableStateOf(false) }
+    var openAttachment by rememberSaveable { mutableStateOf("") }
+    val attachmentCatalog = rememberAttachmentCatalog(store.app)
     fun open(kind: String, item: JSONObject = JSONObject()) {
         store.clearFeedback()
         editing = item.toString()
@@ -293,13 +287,14 @@ private fun App(store: Store) {
     LaunchedEffect(store.message, store.canUndoCleanup, form) {
         if (store.message.isNotBlank() && form.isEmpty()) {
             val undoable = store.canUndoCleanup && store.message == "Выполненные задания удалены"
-            val result =
-                snackbars.showSnackbar(
-                    store.message,
-                    actionLabel = if (undoable) "Вернуть" else null,
-                    duration = if (undoable) SnackbarDuration.Long else SnackbarDuration.Short,
-                )
-            if (result == SnackbarResult.ActionPerformed) store.undoCleanup()
+            if (undoable) {
+                val result = snackbars.showSnackbar(store.message, actionLabel = "Вернуть", duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) store.undoCleanup()
+            } else {
+                withTimeoutOrNull(2_000) {
+                    snackbars.showSnackbar(store.message, duration = SnackbarDuration.Indefinite)
+                }
+            }
         }
     }
     Scaffold(
@@ -433,9 +428,13 @@ private fun App(store: Store) {
                                     store.rooms,
                                     step,
                                     onDay = { open("day", if (step == null) day else JSONObject()) },
+                                    canReorder = !store.busy,
+                                    onReorder = { order -> store.reorderDay(date, lessons, order) },
                                     onWeek = { if (tour >= 0) closeTour(); week = true },
                                     onAdd = { open("lesson") },
                                     onEdit = { open("lesson", it) },
+                                    attachmentCatalog = if (step == null) attachmentCatalog else emptyMap(),
+                                    onAttachments = { openAttachment = it.toString() },
                                     onDelete = {
                                         deletion =
                                             obj("op" to "delete_lesson", "id" to it.getString("id")).toString()
@@ -449,6 +448,8 @@ private fun App(store: Store) {
                                     onAdd = { open("task") },
                                     onClear = { clearCount = it },
                                     onEdit = { open("task", it) },
+                                    attachmentCatalog = if (step == null) attachmentCatalog else emptyMap(),
+                                    onAttachments = { openAttachment = it.toString() },
                                     onDone = { item, done ->
                                         store.edit(taskCommand("complete", item).put("done", done))
                                     },
@@ -459,6 +460,12 @@ private fun App(store: Store) {
                     }
                 }
             }
+        }
+    }
+    if (openAttachment.isNotEmpty()) {
+        val file = remember(openAttachment) { JSONObject(openAttachment) }
+        key(file.value("id")) {
+            OpenAttachment(file, { openAttachment = "" }, store::attachmentError)
         }
     }
     if (guidePopup && step != null) {
@@ -600,26 +607,37 @@ private fun Editor(
 ) {
     val opts = item.optJSONObject("options") ?: JSONObject()
     val lesson = kind == "lesson"
-    val bellConfig = remember { if (lesson) store.view?.optJSONObject("bells_config") else null }
-    val bells = remember { if (lesson) store.view?.list("bells").orEmpty() else emptyList() }
-    val defaultMinutes = bellConfig?.optInt("lesson_minutes", 40)?.toLong() ?: 40L
-    val initialTime = remember {
-        if (lesson && item.value("id").isBlank()) suggestedLessonTime(bellConfig, lessons, selected)
+    val view = store.view
+    val bellConfig = view?.optJSONObject("bells_config")
+    val options = view?.optJSONObject("document")?.optJSONObject("days")
+    var title by rememberSaveable { mutableStateOf(item.optString("title")) }
+    var draftFiles by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var removedFiles by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var date by rememberSaveable { mutableStateOf(item.value("date").ifBlank { selected }) }
+    val timing = remember(bellConfig, options, lessons, date) {
+        if (lesson) suggestedLessonTime(bellConfig, lessons, date, options?.optJSONObject(date))
         else null
     }
-    var title by rememberSaveable { mutableStateOf(item.optString("title")) }
-    var date by rememberSaveable { mutableStateOf(item.value("date").ifBlank { selected }) }
-    var start by rememberSaveable { mutableStateOf(initialTime?.value("time") ?: item.optString("time", "08:00")) }
-    var end by rememberSaveable { mutableStateOf(initialTime?.value("end") ?: item.optString("end", "08:40")) }
-    var automaticTime by rememberSaveable { mutableStateOf(item.value("id").isBlank()) }
+    val bells = remember(timing) { timing?.list("bells").orEmpty() }
+    val newLesson = lesson && item.value("id").isBlank()
+    val wasFirst by rememberSaveable {
+        mutableStateOf(lesson && !newLesson &&
+            lessons.firstOrNull { it.value("date") == item.value("date") }?.value("id") == item.value("id"))
+    }
+    var start by rememberSaveable {
+        mutableStateOf(if (newLesson) timing?.value("time") ?: "08:00" else item.value("time"))
+    }
+    var end by rememberSaveable {
+        mutableStateOf(if (newLesson) timing?.value("end") ?: "08:40" else item.value("end"))
+    }
+    var automaticTime by rememberSaveable { mutableStateOf(newLesson) }
     var bellIndex by rememberSaveable {
-        mutableIntStateOf(initialTime?.optInt("index", -1)
-            ?: bells.indexOfFirst { it.value("time") == start && it.value("end") == end })
+        mutableIntStateOf(
+            if (newLesson) timing?.optInt("index", -1) ?: -1
+            else bells.indexOfFirst { it.value("time") == start && it.value("end") == end }
+        )
     }
-    var minutes by rememberSaveable {
-        val length = if (lesson && item.value("id").isNotBlank()) lessonDuration(start, end) else null
-        mutableLongStateOf(length ?: defaultMinutes)
-    }
+    var minutes by rememberSaveable { mutableLongStateOf(lessonDuration(start, end) ?: 40L) }
     var room by rememberSaveable { mutableStateOf(item.optString("room")) }
     val originalHomework = item.value("homework")
     var homework by rememberSaveable { mutableStateOf(originalHomework) }
@@ -644,7 +662,7 @@ private fun Editor(
         start = times.value("time")
         end = times.value("end")
         bellIndex = index
-        minutes = defaultMinutes
+        lessonDuration(start, end)?.let { minutes = it }
     }
     Column(
         Modifier.verticalScroll(rememberScrollState()).imePadding(),
@@ -676,9 +694,12 @@ private fun Editor(
                     clearFormFeedback()
                 }
                 DateButton(date, { selectedDate ->
-                    if (selectedDate != date && automaticTime) {
-                        suggestedLessonTime(bellConfig, lessons, selectedDate)?.let {
-                            fillTime(it, it.optInt("index", -1))
+                    if (selectedDate != date && (automaticTime || bellIndex >= 0)) {
+                        suggestedLessonTime(
+                            bellConfig, lessons, selectedDate, options?.optJSONObject(selectedDate),
+                        )?.let { next ->
+                            if (automaticTime) fillTime(next, next.optInt("index", -1))
+                            else next.list("bells").getOrNull(bellIndex)?.let { fillTime(it, bellIndex) }
                         }
                     }
                     date = selectedDate
@@ -710,6 +731,10 @@ private fun Editor(
                     }
                 }
 
+                if (wasFirst && date == item.value("date")) {
+                    Text("Изменение начала сдвинет остальные уроки этого дня.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 Field("Кабинет", room, singleLine = true) {
                     room = it
                     clearFormFeedback()
@@ -719,7 +744,7 @@ private fun Editor(
                     clearFormFeedback()
                 }
                 TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "Свернуть отметки" else "Заметка и отметки")
+                    Text(if (expanded) "Свернуть" else "Дополнительно")
                 }
                 if (expanded) {
                     Field("Заметка", note) {
@@ -764,6 +789,16 @@ private fun Editor(
                     body = it
                     clearFormFeedback()
                 }
+                if (!practice) {
+                    AttachmentDraft(
+                        taskAttachmentOwners(item),
+                        draftFiles,
+                        removedFiles,
+                        { draftFiles = ArrayList(it) },
+                        { removedFiles = ArrayList(removedFiles + it) },
+                        !store.busy,
+                    )
+                }
             }
         }
         val feedback = error.ifBlank { store.message }
@@ -796,6 +831,10 @@ private fun Editor(
                                         "op" to "save_lesson",
                                         "id" to id,
                                         "homework" to homework.takeIf { it != originalHomework },
+                                        "shift_from" to item.takeIf {
+                                            wasFirst && date == item.value("date") &&
+                                                LocalTime.parse(start.trim()) != LocalTime.parse(item.value("time"))
+                                        },
                                         "lesson" to
                                             obj(
                                                 "title" to if (title == item.value("title")) title else title.trim(),
@@ -828,7 +867,7 @@ private fun Editor(
                             error = "Проверьте время или длительность урока"
                             return@Button
                         }
-                    store.edit(cmd, close)
+                    store.edit(cmd, files = draftFiles, removedFiles = removedFiles, saved = close)
                 },
             ) {
                 Text("Сохранить")

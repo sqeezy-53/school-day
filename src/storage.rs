@@ -143,11 +143,16 @@ fn read_json_file(path: &Path) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn read_bounded_file(path: &Path) -> io::Result<Vec<u8>> {
+fn open_regular_file(path: &Path) -> io::Result<File> {
     require_regular_file(&std::fs::symlink_metadata(path)?)?;
     let file = local_file_options().read(true).open(path)?;
+    require_regular_file(&file.metadata()?)?;
+    Ok(file)
+}
+
+fn read_bounded_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = open_regular_file(path)?;
     let metadata = file.metadata()?;
-    require_regular_file(&metadata)?;
     if metadata.len() > MAX_JSON_BYTES {
         return Err(json_too_large());
     }
@@ -190,18 +195,18 @@ fn reset_json_in<T: Serialize>(
     value: &T,
 ) -> Result<Option<PathBuf>, String> {
     let replacement = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    let original = match read_bounded_file(&directory.join(name)) {
-        Ok(bytes) => Some(bytes),
+    let backup = match open_regular_file(&directory.join(name)) {
+        Ok(mut original) => {
+            let backup_name = format!("{name}.{}.bak", gtk::glib::uuid_string_random());
+            write_atomic(directory, &backup_name, |output| {
+                io::copy(&mut original, output).map(|_| ())
+            })
+            .map_err(|error| error.to_string())?;
+            Some(directory.join(backup_name))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
-    let backup = original
-        .map(|bytes| {
-            let backup_name = format!("{name}.{}.bak", gtk::glib::uuid_string_random());
-            write_json(directory, &backup_name, &bytes).map(|()| directory.join(backup_name))
-        })
-        .transpose()
-        .map_err(|error| error.to_string())?;
     // Keep the original in place until its replacement has been written and synced.
     write_json(directory, name, &replacement).map_err(|error| error.to_string())?;
     Ok(backup)
@@ -211,6 +216,14 @@ fn write_json(directory: &Path, name: &str, json: &[u8]) -> std::io::Result<()> 
     if json.len() as u64 > MAX_JSON_BYTES {
         return Err(json_too_large());
     }
+    write_atomic(directory, name, |file| file.write_all(json))
+}
+
+fn write_atomic(
+    directory: &Path,
+    name: &str,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     std::fs::create_dir_all(directory)?;
     let target = directory.join(name);
     let temporary = directory.join(format!(".{name}.{}.tmp", gtk::glib::uuid_string_random()));
@@ -224,7 +237,7 @@ fn write_json(directory: &Path, name: &str, json: &[u8]) -> std::io::Result<()> 
 
     let mut file = options.open(&temporary)?;
     let result = (|| {
-        file.write_all(json)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary, &target)
@@ -361,25 +374,10 @@ pub fn latest_backup() -> Option<chrono::DateTime<chrono::Local>> {
         .map(Into::into)
 }
 
-pub fn read_import(path: &Path) -> Result<crate::lessons::SchoolData, String> {
+#[cfg(test)]
+fn read_import(path: &Path) -> Result<crate::lessons::SchoolData, String> {
     let bytes = read_json_file(path).map_err(|e| e.to_string())?;
     crate::lessons::SchoolData::decode(bytes.as_bytes()).map(|(d, _)| d)
-}
-
-pub fn device_id() -> Result<crate::lessons::RecordId, String> {
-    let dir = data_dir();
-    let file = dir.join("device.json");
-    match read_json_file(&file) {
-        Ok(bytes) => {
-            serde_json::from_str::<crate::lessons::RecordId>(&bytes).map_err(|e| e.to_string())
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let id = crate::lessons::RecordId::new_v4();
-            save_json("device.json", &id)?;
-            Ok(id)
-        }
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 #[cfg(test)]
@@ -426,11 +424,25 @@ mod tests {
     }
 
     #[test]
+    fn reset_keeps_an_oversized_original_in_a_protective_copy() {
+        let sandbox = Sandbox::new();
+        let original = sandbox.0.join("lessons.json");
+        File::create(&original)
+            .unwrap()
+            .set_len(MAX_JSON_BYTES + 1)
+            .unwrap();
+        let backup = reset_json_in(&sandbox.0, "lessons.json", &42)
+            .unwrap()
+            .unwrap();
+        assert_eq!(backup.metadata().unwrap().len(), MAX_JSON_BYTES + 1);
+        assert_eq!(read_json_file(&original).unwrap(), "42");
+    }
+
+    #[test]
     fn settings_keep_hiding_preferences_after_atomic_save_and_reload()
     -> Result<(), Box<dyn std::error::Error>> {
         let sandbox = Sandbox::new();
         let original = crate::settings::Settings {
-            class: "9Б".into(),
             hide_old_lessons: true,
             old_lesson_days: 180,
             ..crate::settings::Settings::default()
@@ -439,7 +451,6 @@ mod tests {
         write_json(&sandbox.0, "settings.json", &serde_json::to_vec(&original)?)?;
         let mut loaded: crate::settings::Settings = serde_json::from_str(&read_json_file(&path)?)?;
         assert!(loaded == original);
-        loaded.class = "10Б".into();
         loaded.check_updates = true;
         write_json(&sandbox.0, "settings.json", &serde_json::to_vec(&loaded)?)?;
         let reloaded: crate::settings::Settings = serde_json::from_str(&read_json_file(&path)?)?;

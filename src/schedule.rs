@@ -9,6 +9,8 @@ use crate::lessons::{
     DayOptions, HomeworkId, Lesson, LessonOptions, LessonWork, Lessons, MAX_SHORT_MINUTES,
     NOTE_LIMIT, RecordId,
 };
+use school_day_core::lessons::DaySlot;
+
 use crate::tutorial::Anchor;
 use crate::undo::UndoHandle;
 
@@ -21,6 +23,7 @@ struct ScheduleRows {
     display: Cell<crate::settings::DisplayOptions>,
     focus_on_date_change: Cell<Option<NaiveTime>>,
     cutoff: Cell<Option<gtk::glib::SourceId>>,
+    drag: RefCell<Option<gtk::GestureDrag>>,
 }
 
 struct LessonRow {
@@ -61,7 +64,7 @@ pub fn schedule_page(
         crate::planner::refresh(&lessons, status);
     }
     let calendar = gtk::Calendar::new();
-    let date = date_button_with_holidays(&calendar, true);
+    let date = date_button(&calendar);
     Anchor::Date.mark(&date);
     let list = Rc::new(ScheduleRows {
         content: column(0),
@@ -70,6 +73,7 @@ pub fn schedule_page(
         display: Cell::new(crate::settings::display()),
         focus_on_date_change: Cell::new(None),
         cutoff: Cell::new(None),
+        drag: RefCell::new(None),
     });
     render_lessons(&list, &lessons, &calendar, status, None, undo);
 
@@ -78,8 +82,8 @@ pub fn schedule_page(
     toolbar.set_line_spacing(8);
     let date_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for (icon, offset, label) in [
-        ("go-previous-symbolic", -1, "Предыдущий день"),
-        ("go-next-symbolic", 1, "Следующий день"),
+        ("sd-flex-previous-symbolic", -1, "Предыдущий день"),
+        ("sd-flex-next-symbolic", 1, "Следующий день"),
     ] {
         let button = gtk::Button::from_icon_name(icon);
         button.add_css_class("flat");
@@ -283,12 +287,7 @@ fn show_day_options(button: &gtk::MenuButton, remote: &gtk::Image, options: DayO
 
 fn remote_day_icon() -> gtk::Image {
     use gtk::accessible::Property;
-    let svg = gtk::glib::Bytes::from_static(include_bytes!("icons/day-remote.svg"));
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&svg);
-    let icon = match gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, gtk::gio::Cancellable::NONE) {
-        Ok(pixbuf) => gtk::Image::from_paintable(Some(&gtk::gdk::Texture::for_pixbuf(&pixbuf))),
-        Err(_) => gtk::Image::from_icon_name("computer-symbolic"),
-    };
+    let icon = gtk::Image::from_icon_name("sd-flex-computer-symbolic");
     icon.add_css_class("remote-day");
     icon.set_valign(gtk::Align::Center);
     icon.set_tooltip_text(Some("Весь день дистанционно"));
@@ -473,61 +472,14 @@ pub(crate) fn select_date(calendar: &gtk::Calendar, date: NaiveDate) {
     }
 }
 
-fn add_holiday_details(calendar: &gtk::Calendar, content: &gtk::Box) {
-    let caption = gtk::Label::new(None);
-    caption.add_css_class("caption");
-    caption.set_wrap(true);
-    caption.set_max_width_chars(34);
-    caption.set_margin_bottom(6);
-    content.append(&caption);
-
-    let displayed_month = Cell::new(None);
-    let update = move |calendar: &gtk::Calendar| {
-        use gtk::accessible::Property;
-        let date = selected_date(calendar);
-        let month = date.with_day(1).expect("Every month has a first day");
-        if displayed_month.replace(Some(month)) != Some(month) {
-            calendar.clear_marks();
-            for day in 1..=31 {
-                if month
-                    .with_day(day)
-                    .and_then(crate::seasonal::name_on)
-                    .is_some()
-                {
-                    calendar.mark_day(day);
-                }
-            }
-        }
-        if let Some(description) = crate::seasonal::date_title(date) {
-            caption.set_label(&description);
-            calendar.update_property(&[Property::Description(&description)]);
-        } else {
-            caption.set_label("");
-            calendar.reset_property(gtk::AccessibleProperty::Description);
-        }
-    };
-    update(calendar);
-    calendar.connect_date_notify(update);
-}
-
 pub(crate) fn date_button(calendar: &gtk::Calendar) -> gtk::MenuButton {
-    date_button_with_holidays(calendar, false)
-}
-
-fn date_button_with_holidays(calendar: &gtk::Calendar, holidays: bool) -> gtk::MenuButton {
     let button = gtk::MenuButton::new();
     button.set_label(&selected_date(calendar).format("%d.%m.%Y").to_string());
     let popover = gtk::Popover::new();
     popover.set_has_arrow(false);
     let preview = gtk::Calendar::new();
-    if holidays {
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 5);
-        content.append(&preview);
-        add_holiday_details(&preview, &content);
-        popover.set_child(Some(&content));
-    } else {
-        popover.set_child(Some(&preview));
-    }
+    preview.add_css_class("school-calendar");
+    popover.set_child(Some(&preview));
     button.set_popover(Some(&popover));
     let weak_button = button.downgrade();
     calendar.connect_date_notify(move |calendar| {
@@ -679,6 +631,9 @@ fn render_lessons(
     if let Some(timeout) = list.cutoff.take() {
         timeout.remove();
     }
+    if let Some(drag) = list.drag.borrow_mut().take() {
+        list.content.remove_controller(&drag);
+    }
     while let Some(child) = list.content.first_child() {
         list.content.remove(&child);
     }
@@ -692,7 +647,7 @@ fn render_lessons(
     if day.is_empty() {
         list.rows.borrow_mut().clear();
         list.content
-            .append(&empty_state("x-office-calendar-symbolic", "Нет уроков"));
+            .append(&empty_state("sd-flex-calendar-symbolic", "Нет уроков"));
         return;
     }
     if !prefs.finished {
@@ -734,14 +689,21 @@ fn render_lessons(
         } else {
             list.rows.borrow_mut().clear();
             list.content.append(&empty_state(
-                "x-office-calendar-symbolic",
+                "sd-flex-calendar-symbolic",
                 "Все уроки на эту дату закончились",
             ));
             return;
         }
     }
     let mut rows = Vec::with_capacity(day.len());
-    for lesson in day.iter() {
+    let mut draggable = Vec::new();
+    let mut visible = Vec::new();
+    let attachments = if lessons.is_practice() {
+        Vec::new()
+    } else {
+        crate::attachments::catalog()
+    };
+    for (index, lesson) in day.iter().enumerate() {
         let (id, time_of_lesson) = (lesson.id, lesson.time);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.add_css_class("panel");
@@ -793,11 +755,13 @@ fn render_lessons(
             homework.set_tooltip_text(Some(&lesson.homework));
             details.append(&homework);
         }
+        let owners: Vec<_> = std::iter::once(id).chain(lesson.homework_id).collect();
+        crate::attachments::preview(&details, &attachments, &owners, status);
         row.append(&details);
         let mut focus = None;
         for (icon, label, editing) in [
-            ("document-edit-symbolic", "Изменить урок", true),
-            ("user-trash-symbolic", "Удалить урок", false),
+            ("sd-flex-edit-symbolic", "Изменить урок", true),
+            ("sd-flex-delete-symbolic", "Удалить урок", false),
         ] {
             let button = gtk::Button::from_icon_name(icon);
             button.add_css_class("flat");
@@ -870,11 +834,64 @@ fn render_lessons(
             row.append(&button);
         }
         list.content.append(&row);
+        if row.is_visible() {
+            draggable.push(row);
+            visible.push(index);
+        }
         if let Some(focus) = focus {
             focus.grab_focus();
         }
     }
     *list.rows.borrow_mut() = rows;
+    if !lessons.is_practice() && visible.len() > 1 {
+        let expected: Vec<_> = day.iter().map(DaySlot::from).collect();
+        let (items, calendar, feedback) =
+            (lessons.clone(), calendar.downgrade(), status.downgrade());
+        let target = Rc::downgrade(list);
+        *list.drag.borrow_mut() = crate::lesson_drag::connect_drag(
+            &list.content,
+            draggable,
+            move |source, target_index| {
+                let id = expected[visible[source]].id;
+                let mut visible_order: Vec<_> = visible.iter().map(|&i| expected[i].id).collect();
+                visible_order.remove(source);
+                visible_order.insert(target_index, id);
+                let mut order: Vec<_> = expected.iter().map(|slot| slot.id).collect();
+                for (&index, id) in visible.iter().zip(visible_order) {
+                    order[index] = id;
+                }
+                let outcome = items.reorder_day(date, &expected, &order);
+                let (calendar, feedback, target) =
+                    (calendar.clone(), feedback.clone(), target.clone());
+                let index = visible[target_index] as i32;
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(calendar) = calendar.upgrade()
+                        && selected_date(&calendar) == date
+                    {
+                        calendar.notify("date");
+                    }
+                    match outcome {
+                        Err(error) => {
+                            if let Some(feedback) = feedback.upgrade() {
+                                notify(&feedback, &error);
+                            }
+                        }
+                        Ok(()) => {
+                            if let Some(target) = target.upgrade()
+                                && let Some(row) = target
+                                    .content
+                                    .observe_children()
+                                    .item(index as u32)
+                                    .and_downcast::<gtk::Widget>()
+                            {
+                                crate::lesson_drag::animate_drop(&row);
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -969,6 +986,18 @@ fn time_spin(maximum: u32, step: f64, label: &str) -> (gtk::SpinButton, Rc<Cell<
     (spin, invalid)
 }
 
+fn bell_labels(bells: &[school_day_core::bells::Bell]) -> gtk::StringList {
+    let labels = gtk::StringList::new(&["Своё время"]);
+    for (index, bell) in bells.iter().enumerate() {
+        labels.append(&format!(
+            "Урок {} · {}",
+            index + 1,
+            bell.start.format("%H:%M")
+        ));
+    }
+    labels
+}
+
 fn on_add_lesson(
     status: &gtk::Label,
     lessons: &Lessons,
@@ -988,14 +1017,6 @@ fn on_add_lesson(
         .bells
         .clone()
         .unwrap_or_else(|| crate::settings::load_settings().unwrap_or_default().bells);
-    let lesson_minutes = config.lesson_minutes as i64;
-    let bells = match config.slots() {
-        Ok(bells) => bells,
-        Err(error) => {
-            notify(status, &error);
-            return;
-        }
-    };
     let existing = id.and_then(|id| {
         lessons
             .borrow()
@@ -1010,6 +1031,23 @@ fn on_add_lesson(
     let date = existing
         .as_ref()
         .map_or_else(|| selected_date(calendar), |lesson| lesson.date);
+    let shift_from = existing
+        .as_ref()
+        .filter(|lesson| {
+            lessons
+                .on_date(date)
+                .first()
+                .is_some_and(|first| first.id == lesson.id)
+        })
+        .map(DaySlot::from);
+    let options = lessons.day_options(date);
+    let bells = match config.slots_for_day(options) {
+        Ok(bells) => bells,
+        Err(error) => {
+            notify(status, &error);
+            return;
+        }
+    };
     let (selected_bell, start, finish) = if let Some(lesson) = &existing {
         (
             bells
@@ -1019,7 +1057,11 @@ fn on_add_lesson(
             lesson.end,
         )
     } else {
-        suggested_time(&lessons.on_date(date), &bells, config.lesson_minutes)
+        suggested_time(
+            &lessons.on_date(date),
+            &bells,
+            config.minutes_for_day(options),
+        )
     };
     let root = column(0);
     let header = adw::HeaderBar::new();
@@ -1050,15 +1092,7 @@ fn on_add_lesson(
     form.append(&date_menu);
 
     form.append(&text("Урок", "section"));
-    let mut labels = vec!["Своё время".to_string()];
-    labels.extend(
-        bells
-            .iter()
-            .enumerate()
-            .map(|(index, bell)| format!("Урок {} · {}", index + 1, bell.start.format("%H:%M"))),
-    );
-    let strings: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let number = gtk::DropDown::from_strings(&strings);
+    let number = gtk::DropDown::new(Some(bell_labels(&bells)), None::<gtk::Expression>);
     crate::forms::guard_wheel(&number);
     number.set_widget_name("lesson-number");
     number.set_selected(selected_bell.map_or(0, |index| index as u32 + 1));
@@ -1076,23 +1110,35 @@ fn on_add_lesson(
         times.append(&group);
     }
     form.append(&times);
+    if shift_from.is_some() {
+        let hint = text(
+            "Изменение начала сдвинет остальные уроки этого дня.",
+            "dim-label",
+        );
+        hint.set_halign(gtk::Align::Start);
+        form.append(&hint);
+        let weak_hint = hint.downgrade();
+        date_picker.connect_date_notify(move |calendar| {
+            if let Some(hint) = weak_hint.upgrade() {
+                hint.set_visible(selected_date(calendar) == date);
+            }
+        });
+    }
     let time_error = forms::error_label(&form, &times);
-    let duration = Rc::new(Cell::new(
-        existing.as_ref().map_or(lesson_minutes, |lesson| {
-            (lesson.end - lesson.time).num_minutes()
-        }),
-    ));
+    let duration = Rc::new(Cell::new((finish - start).num_minutes()));
     let syncing = Rc::new(Cell::new(false));
     let automatic_time = Rc::new(Cell::new(id.is_none()));
     {
-        let (start, end, duration, syncing, choices, automatic) = (
+        let (start, end, duration, syncing, automatic) = (
             start_picker.clone(),
             end_picker.clone(),
             Rc::clone(&duration),
             Rc::clone(&syncing),
-            bells.clone(),
             Rc::clone(&automatic_time),
         );
+        let items = lessons.clone();
+        let date_picker = date_picker.clone();
+        let config = config.clone();
         number.connect_selected_notify(move |number| {
             if syncing.get() {
                 return;
@@ -1101,9 +1147,12 @@ fn on_add_lesson(
             let Some(index) = number.selected().checked_sub(1) else {
                 return;
             };
-            if let Some(bell) = choices.get(index as usize) {
+            let options = items.day_options(selected_date(&date_picker));
+            if let Ok(slots) = config.slots_for_day(options)
+                && let Some(bell) = slots.get(index as usize)
+            {
                 syncing.set(true);
-                duration.set(lesson_minutes);
+                duration.set((bell.end - bell.start).num_minutes());
                 start.set_time(bell.start);
                 end.set_time(bell.end);
                 syncing.set(false);
@@ -1181,9 +1230,10 @@ fn on_add_lesson(
     form.append(&homework_label);
     form.append(&homework_scroll);
     let homework_error = forms::error_label(&form, &homework_scroll);
-    let extras = gtk::Expander::new(Some("Заметка, замена и отметки"));
-    let extras_form = column(10);
-    extras_form.set_margin_top(10);
+    let extras = gtk::Expander::new(Some("Дополнительно"));
+    let extras_form = column(8);
+    extras_form.add_css_class("lesson-extras");
+    extras_form.set_margin_top(8);
     let note = field(&extras_form, "Заметка", "Например, принести атлас");
     let note_error = forms::error_label(&extras_form, &note);
     let replacement = field(
@@ -1193,7 +1243,6 @@ fn on_add_lesson(
     );
     let replacement_error = forms::error_label(&extras_form, &replacement);
     let cancelled = gtk::CheckButton::with_label("Урок отменён");
-    extras_form.append(&cancelled);
     let work = gtk::DropDown::from_strings(&[
         "Обычный урок",
         "Контрольная работа",
@@ -1202,8 +1251,12 @@ fn on_add_lesson(
     crate::forms::guard_wheel(&work);
     let work_label = text("Вид работы", "section");
     work_label.set_mnemonic_widget(Some(&work));
-    extras_form.append(&work_label);
-    extras_form.append(&work);
+    let work_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    work_label.set_hexpand(true);
+    work_row.append(&work_label);
+    work_row.append(&work);
+    extras_form.append(&work_row);
+    extras_form.append(&cancelled);
     extras.set_child(Some(&extras_form));
     form.append(&extras);
 
@@ -1269,31 +1322,48 @@ fn on_add_lesson(
         });
     }
     {
-        let (feedback, items, number, start, end, duration, syncing, bells) = (
+        let (feedback, items, number, start, end, duration, syncing) = (
             feedback.clone(),
             lessons.clone(),
-            number.clone(),
+            number,
             start_picker.clone(),
             end_picker.clone(),
             Rc::clone(&duration),
             Rc::clone(&syncing),
-            bells.clone(),
         );
         date_picker.connect_date_notify(move |calendar| {
             feedback.set_visible(false);
-            if !automatic_time.get() || start.has_pending_input() || end.has_pending_input() {
+            let date = selected_date(calendar);
+            let options = items.day_options(date);
+            let Ok(bells) = config.slots_for_day(options) else {
+                return;
+            };
+            let index = number.selected().checked_sub(1).map(|i| i as usize);
+            syncing.set(true);
+            number.set_model(Some(&bell_labels(&bells)));
+            number.set_selected(index.map_or(0, |i| i as u32 + 1));
+            syncing.set(false);
+            if start.has_pending_input() || end.has_pending_input() {
                 return;
             }
-            let (slot, from, to) = suggested_time(
-                &items.on_date(selected_date(calendar)),
-                &bells,
-                config.lesson_minutes,
-            );
+            let (slot, from, to) = if automatic_time.get() {
+                suggested_time(
+                    &items.on_date(date),
+                    &bells,
+                    config.minutes_for_day(options),
+                )
+            } else if let Some(index) = index
+                && let Some(bell) = bells.get(index)
+            {
+                (Some(index), bell.start, bell.end)
+            } else {
+                return;
+            };
             syncing.set(true);
             number.set_selected(slot.map_or(0, |index| index as u32 + 1));
             start.set_time(from);
             end.set_time(to);
-            duration.set(lesson_minutes);
+            duration.set((to - from).num_minutes());
             syncing.set(false);
         });
     }
@@ -1323,15 +1393,7 @@ fn on_add_lesson(
     feedback.set_ellipsize(gtk::pango::EllipsizeMode::End);
     root.append(&feedback);
     root.append(&actions);
-    let window = adw::Window::builder()
-        .title(heading)
-        .default_width(560)
-        .default_height(640)
-        .modal(true)
-        .transient_for(&parent)
-        .content(&root)
-        .build();
-    window.set_destroy_with_parent(true);
+    let window = forms::form_dialog(heading, 560, 640, &root);
     let weak_window = window.downgrade();
     cancel.connect_clicked(move |_| {
         if let Some(window) = weak_window.upgrade() {
@@ -1446,12 +1508,6 @@ fn on_add_lesson(
             end_picker.set_time(start_picker.time() + chrono::Duration::minutes(duration.get()));
         }
         syncing.set(false);
-        if let Some(index) = number.selected().checked_sub(1)
-            && let Some(bell) = bells.get(index as usize)
-            && (start_picker.time() != bell.start || end_picker.time() != bell.end)
-        {
-            number.set_selected(0);
-        }
         if end_picker.time() <= start_picker.time() {
             notify(
                 &time_error,
@@ -1494,7 +1550,16 @@ fn on_add_lesson(
                 lesson.homework_completed =
                     previous.homework_completed && previous.homework == lesson.homework;
             }
-            items.store_lesson(lesson, id)
+            if let Some(first) = shift_from.filter(|first| {
+                existing
+                    .as_ref()
+                    .is_some_and(|previous| previous.date == date)
+                    && lesson.time != first.time
+            }) {
+                items.edit_first_lesson(lesson, first)
+            } else {
+                items.store_lesson(lesson, id)
+            }
         });
 
         match result {
@@ -1526,7 +1591,7 @@ fn on_add_lesson(
             Err(error) => notify(&feedback, &error),
         }
     });
-    window.present();
+    window.present(Some(&parent));
     title_for_focus.grab_focus();
 }
 

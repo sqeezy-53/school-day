@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -14,13 +15,15 @@ internal fun suggestedLessonTime(
     config: JSONObject?,
     lessons: List<JSONObject>,
     date: String,
+    options: JSONObject? = null,
 ): JSONObject? {
     if (config == null) return null
     val day = lessons.filter { it.value("date") == date }
     return runCatching {
         call(
             "[]".encodeToByteArray(),
-            obj("op" to "suggest_lesson_time", "config" to config, "lessons" to JSONArray(day)),
+            obj("op" to "suggest_lesson_time", "config" to config, "lessons" to JSONArray(day),
+                "options" to (options ?: JSONObject())),
         )
     }.getOrNull()
 }
@@ -98,7 +101,13 @@ internal fun LessonBellField(bells: List<JSONObject>, index: Int, onChoice: (Int
             readOnly = true,
             singleLine = true,
             label = { Text("Урок по звонкам") },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            trailingIcon = {
+                SchoolIcon(
+                    R.drawable.ic_dropdown,
+                    null,
+                    Modifier.rotate(if (expanded) 180f else 0f),
+                )
+            },
         )
         ExposedDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             for (choice in -1 until bells.size) {

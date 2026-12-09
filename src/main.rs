@@ -1,14 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod attachments;
 mod bells;
 mod forms;
 mod homework;
+mod lesson_drag;
 mod lessons;
 mod planner;
 mod renderer;
 mod schedule;
 mod search;
-mod seasonal;
 mod settings;
 mod startup;
 mod storage;
@@ -47,6 +48,22 @@ fn main() -> gtk::glib::ExitCode {
 
     gtk::glib::set_application_name("Школьный день");
     let app = adw::Application::builder().application_id(APP_ID).build();
+    let quit = gtk::gio::SimpleAction::new("quit", None);
+    let weak_app = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(app) = weak_app.upgrade() {
+            app.quit();
+        }
+    });
+    app.add_action(&quit);
+    app.set_accels_for_action("app.quit", &["<Primary>q"]);
+    app.connect_startup(|_| {
+        gtk::gio::resources_register_include!("flex-icons.gresource")
+            .expect("Не удалось загрузить значки");
+        let display = gtk::gdk::Display::default().expect("Нужен графический сеанс");
+        gtk::IconTheme::for_display(&display)
+            .add_resource_path("/io/github/sqeezy_53/school-day/flex-icons");
+    });
     app.connect_activate(|app| {
         if let Some(window) = app
             .active_window()
@@ -73,7 +90,7 @@ fn main() -> gtk::glib::ExitCode {
 fn build_window(app: &adw::Application) {
     gtk::Window::set_default_icon_name(APP_ID);
     let css = gtk::CssProvider::new();
-    css.load_from_data(&format!("{CSS}\n{}", seasonal::css()));
+    css.load_from_data(CSS);
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("Нужен графический сеанс"),
         &css,
@@ -192,21 +209,10 @@ fn build_workspace(
             .join(":");
         header.set_decoration_layout(Some(&layout));
     }
-    let brand = text("Школьный день", "brand");
-    brand.set_wrap(false);
-    brand.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    brand.set_max_width_chars(24);
-    brand.set_tooltip_text(Some("Школьный день"));
-    let identity = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    identity.set_margin_start(10);
     let logo = brand_logo();
-    identity.append(&logo);
-    identity.append(&brand);
-    brand
-        .bind_property("tooltip-text", &identity, "tooltip-text")
-        .sync_create()
-        .build();
-    header.pack_start(&identity);
+    logo.set_margin_start(10);
+    logo.set_tooltip_text(Some("Школьный день"));
+    header.pack_start(&logo);
     root.append(&header);
 
     let pages = gtk::Stack::new();
@@ -218,7 +224,7 @@ fn build_workspace(
     let data_guard = std::sync::Arc::new(data_guard);
     let local_changes = sync_host::LocalChanges::default();
     let mut model = None;
-    let schedule_calendar = match schedule {
+    match schedule {
         Ok((data, migration)) => {
             let changes = local_changes.clone();
             let items = lessons::Lessons::with_writer(data, move |updated| {
@@ -235,14 +241,29 @@ fn build_workspace(
                     ),
                 );
             }
-            let (schedule, calendar) = schedule_page(&status, items.clone(), Some(&undo_handle));
+            let (schedule, _) = schedule_page(&status, items.clone(), Some(&undo_handle));
             model = Some(items.clone());
             pages.add_named(&schedule, Some("schedule"));
             let homework = homework::homework_page(&status, items.clone(), Some(&undo_handle));
             pages.add_named(&homework, Some("homework"));
             header.pack_end(&search::button(&items, &schedule, &homework));
+            let pages_ref = pages.downgrade();
+            let index_path = storage::data_dir().join("attachments/index.json");
+            let mut last_update = None;
+            gtk::glib::timeout_add_seconds_local(2, move || {
+                let Some(pages) = pages_ref.upgrade() else {
+                    return gtk::glib::ControlFlow::Break;
+                };
+                let update = std::fs::metadata(&index_path)
+                    .and_then(|file| file.modified())
+                    .ok();
+                if update != last_update {
+                    last_update = update;
+                    refresh_records(&pages);
+                }
+                gtk::glib::ControlFlow::Continue
+            });
             reminders(&app, items);
-            Some(calendar)
         }
         Err(error) => {
             for (name, title) in [("schedule", "Расписание"), ("homework", "ДЗ")] {
@@ -254,9 +275,9 @@ fn build_workspace(
                 content.append(&transfer::recovery_button(&status));
                 pages.add_named(&content, Some(name));
             }
-            None
         }
-    };
+    }
+    let offer_tutorial = model.is_some();
     if let Some(error) = sync_error {
         notify(&status, &format!("Обмен не завершён. {error}"));
     }
@@ -281,7 +302,6 @@ fn build_workspace(
     let settings_page = settings::settings_page(
         model.as_ref(),
         &status,
-        &brand,
         &service,
         config,
         sync_host.as_ref(),
@@ -303,12 +323,11 @@ fn build_workspace(
         640.0,
         adw::LengthUnit::Px,
     ));
-    compact.add_setter(&brand, "visible", Some(&false.to_value()));
     let mut first: Option<gtk::ToggleButton> = None;
     let tabs = [
-        ("schedule", "Расписание", "x-office-calendar-symbolic"),
-        ("homework", "ДЗ", "document-edit-symbolic"),
-        ("settings", "Настройки", "emblem-system-symbolic"),
+        ("schedule", "Расписание", "sd-flex-calendar-symbolic"),
+        ("homework", "ДЗ", "sd-flex-tasks-symbolic"),
+        ("settings", "Настройки", "sd-flex-settings-symbolic"),
     ]
     .map(|(name, title, icon)| {
         let button = gtk::ToggleButton::new();
@@ -392,9 +411,6 @@ fn build_workspace(
         Some(&gtk::glib::StrV::from(["compact-layout"]).to_value()),
     );
     window.add_breakpoint(compact);
-    if let Some(calendar) = &schedule_calendar {
-        seasonal::attach(window, &overlay, calendar);
-    }
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let shortcut_tabs = tabs.each_ref().map(|tab| tab.downgrade());
@@ -464,7 +480,6 @@ fn build_workspace(
     });
     let tutorial = std::cell::Cell::new(Some(tabs));
     let weak_window = window.downgrade();
-    let offer_tutorial = schedule_calendar.is_some();
     overlay.connect_map(move |overlay| {
         if let (Some(window), Some(tabs)) = (weak_window.upgrade(), tutorial.take()) {
             tutorial::install(
@@ -481,38 +496,15 @@ fn build_workspace(
     overlay
 }
 
-fn brand_logo() -> gtk::DrawingArea {
-    let logo = gtk::DrawingArea::new();
-    logo.set_content_width(22);
-    logo.set_content_height(22);
+fn brand_logo() -> gtk::Image {
+    let bytes =
+        gtk::glib::Bytes::from_static(include_bytes!("../packaging/icons/png/school-day-32.png"));
+    let logo = gtk::gdk::Texture::from_bytes(&bytes).map_or_else(
+        |_| gtk::Image::from_icon_name("io.github.sqeezy_53.school-day"),
+        |texture| gtk::Image::from_paintable(Some(&texture)),
+    );
+    logo.set_pixel_size(27);
     logo.set_valign(gtk::Align::Center);
-    logo.add_css_class("brand-logo");
-    logo.set_draw_func(|logo, context, width, height| {
-        let color = logo.color();
-        context.set_source_rgba(
-            color.red().into(),
-            color.green().into(),
-            color.blue().into(),
-            color.alpha().into(),
-        );
-        let scale = f64::from(width.min(height)) / 320.0;
-        context.translate(f64::from(width) / 2.0, f64::from(height) / 2.0);
-        context.scale(scale, scale);
-        context.translate(-256.0, -256.0);
-        context.set_line_width(22.0);
-        context.set_line_cap(gtk::cairo::LineCap::Round);
-        context.set_line_join(gtk::cairo::LineJoin::Round);
-        context.move_to(144.0, 208.0);
-        context.curve_to(181.0, 181.0, 218.0, 181.0, 256.0, 208.0);
-        context.curve_to(294.0, 181.0, 331.0, 181.0, 368.0, 208.0);
-        context.line_to(368.0, 328.0);
-        context.curve_to(331.0, 301.0, 294.0, 301.0, 256.0, 328.0);
-        context.curve_to(218.0, 301.0, 181.0, 301.0, 144.0, 328.0);
-        context.close_path();
-        context.move_to(256.0, 208.0);
-        context.line_to(256.0, 328.0);
-        let _ = context.stroke();
-    });
     logo
 }
 
@@ -576,6 +568,27 @@ fn primary(title: &str) -> gtk::Button {
 fn notify(status: &gtk::Label, message: &str) {
     status.set_text(message);
     status.set_visible(true);
+    if status.has_css_class("status") {
+        thread_local! {
+            static HIDE_STATUS: std::cell::RefCell<Option<gtk::glib::SourceId>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let status = status.downgrade();
+        HIDE_STATUS.with(|timer| {
+            if let Some(previous) = timer.borrow_mut().take() {
+                previous.remove();
+            }
+            timer.replace(Some(gtk::glib::timeout_add_local_once(
+                std::time::Duration::from_secs(2),
+                move || {
+                    HIDE_STATUS.with(|timer| timer.borrow_mut().take());
+                    if let Some(status) = status.upgrade() {
+                        status.set_visible(false);
+                    }
+                },
+            )));
+        });
+    }
 }
 
 fn refresh_records(pages: &gtk::Stack) {

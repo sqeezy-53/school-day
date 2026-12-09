@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/sqeezy_53/school-day/flex-icons">
+    <file alias="scalable/actions/sd-attachment-symbolic.svg">sd-attachment-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-add-symbolic.svg">sd-flex-add-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-back-symbolic.svg">sd-flex-back-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-backpack-symbolic.svg">sd-flex-backpack-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-calendar-symbolic.svg">sd-flex-calendar-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-check-symbolic.svg">sd-flex-check-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-close-symbolic.svg">sd-flex-close-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-computer-symbolic.svg">sd-flex-computer-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-day-symbolic.svg">sd-flex-day-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-delete-symbolic.svg">sd-flex-delete-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-download-symbolic.svg">sd-flex-download-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-dropdown-symbolic.svg">sd-flex-dropdown-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-edit-symbolic.svg">sd-flex-edit-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-exit-symbolic.svg">sd-flex-exit-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-export-symbolic.svg">sd-flex-export-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-help-symbolic.svg">sd-flex-help-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-import-symbolic.svg">sd-flex-import-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-info-symbolic.svg">sd-flex-info-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-more-symbolic.svg">sd-flex-more-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-next-symbolic.svg">sd-flex-next-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-previous-symbolic.svg">sd-flex-previous-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-search-symbolic.svg">sd-flex-search-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-settings-symbolic.svg">sd-flex-settings-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-sync-symbolic.svg">sd-flex-sync-symbolic.svg</file>
+    <file alias="scalable/actions/sd-flex-tasks-symbolic.svg">sd-flex-tasks-symbolic.svg</file>
+  </gresource>
+</gresources>

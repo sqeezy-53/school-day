@@ -13,8 +13,8 @@ pub fn refresh(items: &Lessons, status: &gtk::Label) {
 }
 
 pub fn buttons(items: &Lessons, calendar: &gtk::Calendar, status: &gtk::Label) -> [gtk::Button; 2] {
-    let week_button = gtk::Button::with_label("Неделя");
-    let backpack_button = gtk::Button::with_label("Рюкзак");
+    let week_button = planner_button("Неделя", "sd-flex-calendar-symbolic");
+    let backpack_button = planner_button("Рюкзак", "sd-flex-backpack-symbolic");
     crate::tutorial::Anchor::Backpack.mark(&backpack_button);
     let planner = Planner {
         items: items.clone(),
@@ -40,6 +40,16 @@ pub fn buttons(items: &Lessons, calendar: &gtk::Calendar, status: &gtk::Label) -
     [week_button, backpack_button]
 }
 
+fn planner_button(label: &str, icon_name: &str) -> gtk::Button {
+    let content = adw::ButtonContent::builder()
+        .label(label)
+        .icon_name(icon_name)
+        .build();
+    let button = gtk::Button::builder().child(&content).build();
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button
+}
+
 #[derive(Clone)]
 struct Planner {
     items: Lessons,
@@ -52,6 +62,7 @@ fn dialog(title: &str, width: i32, height: i32) -> (adw::Dialog, gtk::Box) {
         .content_width(width)
         .content_height(height)
         .build();
+    crate::forms::dismiss_outside(&dialog);
     let content = column(10);
     margins(&content, 14);
     let scroll = gtk::ScrolledWindow::builder()
@@ -60,8 +71,11 @@ fn dialog(title: &str, width: i32, height: i32) -> (adw::Dialog, gtk::Box) {
         .build();
     let frame = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
-    header.set_show_end_title_buttons(title != "Рюкзак");
-    header.set_show_start_title_buttons(title != "Рюкзак");
+    if title == "Рюкзак" {
+        header.set_show_end_title_buttons(true);
+        header.set_show_start_title_buttons(false);
+        header.set_decoration_layout(Some(":close"));
+    }
     frame.add_top_bar(&header);
     frame.set_content(Some(&scroll));
     dialog.set_child(Some(&frame));
@@ -99,12 +113,12 @@ impl Planner {
         buttons.set_line_spacing(8);
         for (icon, next, tooltip) in [
             (
-                "go-previous-symbolic",
+                "sd-flex-previous-symbolic",
                 selected.checked_sub_days(Days::new(7)),
                 "Предыдущая неделя",
             ),
             (
-                "go-next-symbolic",
+                "sd-flex-next-symbolic",
                 selected.checked_add_days(Days::new(7)),
                 "Следующая неделя",
             ),
@@ -121,7 +135,7 @@ impl Planner {
                 }
             });
             buttons.append(&button);
-            if icon == "go-previous-symbolic" {
+            if icon == "sd-flex-previous-symbolic" {
                 let choose = gtk::Calendar::new();
                 select_date(&choose, selected);
                 let pick = date_button(&choose);
@@ -152,7 +166,10 @@ impl Planner {
         let (planner, weak_body, week_dialog) =
             (self.clone(), body.downgrade(), window.downgrade());
         setup.connect_clicked(move |button| {
-            let setup = planner.open_config(button, PlannerView::Weekly);
+            let setup = planner.open_config(
+                button,
+                PlannerView::Weekly(selected.weekday().num_days_from_monday() as u8),
+            );
             let (planner, body, week) = (planner.clone(), weak_body.clone(), week_dialog.clone());
             setup.connect_closed(move |_| {
                 if let (Some(body), Some(week)) = (body.upgrade(), week.upgrade()) {
@@ -254,8 +271,12 @@ impl Planner {
         let day = date_button(&date_picker);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for (icon, target, tooltip) in [
-            ("go-previous-symbolic", date.pred_opt(), "Предыдущий день"),
-            ("go-next-symbolic", date.succ_opt(), "Следующий день"),
+            (
+                "sd-flex-previous-symbolic",
+                date.pred_opt(),
+                "Предыдущий день",
+            ),
+            ("sd-flex-next-symbolic", date.succ_opt(), "Следующий день"),
         ] {
             let arrow = gtk::Button::from_icon_name(icon);
             arrow.set_tooltip_text(Some(tooltip));
@@ -267,7 +288,7 @@ impl Planner {
                 }
             });
             controls.append(&arrow);
-            if icon == "go-previous-symbolic" {
+            if icon == "sd-flex-previous-symbolic" {
                 controls.append(&day);
             }
         }
@@ -347,15 +368,6 @@ impl Planner {
         let add = gtk::Button::with_label("Добавить вещь");
         add.connect_clicked(move |_| context.open(None));
         actions.append(&add);
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.set_tooltip_text(Some("Закрыть"));
-        let window = window.downgrade();
-        close.connect_clicked(move |_| {
-            if let Some(window) = window.upgrade() {
-                window.close();
-            }
-        });
-        actions.append(&close);
         body.append(&actions);
     }
 
@@ -374,13 +386,44 @@ impl Planner {
     fn render_config(&self, body: &gtk::Box, window: &adw::Dialog, view: PlannerView) {
         clear(body);
         let weekly = view.weekly();
+        if let PlannerView::Weekly(weekday) = view {
+            let switch = gtk::DropDown::from_strings(&WEEKDAYS);
+            switch.set_selected(u32::from(weekday));
+            switch.set_hexpand(true);
+            switch.set_tooltip_text(Some("День недели"));
+            let (body_ref, window_ref, planner) =
+                (body.downgrade(), window.downgrade(), self.clone());
+            switch.connect_selected_notify(move |switch| {
+                let (Some(body), Some(window), Ok(day)) = (
+                    body_ref.upgrade(),
+                    window_ref.upgrade(),
+                    u8::try_from(switch.selected()),
+                ) else {
+                    return;
+                };
+                let planner = planner.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    planner.render_config(&body, &window, PlannerView::Weekly(day));
+                });
+            });
+            body.append(&switch);
+        }
+        let add = gtk::Button::with_label(if weekly {
+            "Добавить урок"
+        } else {
+            "Добавить вещь"
+        });
+        add.set_halign(gtk::Align::Start);
+        let context = EditContext::new(self, body, window, view);
+        add.connect_clicked(move |_| context.open(None));
+        body.append(&add);
         let data = self.items.data();
 
         let mut entries: Vec<_> = data
             .planner()
             .iter()
             .filter_map(|(&id, entry)| match entry {
-                Entry::Weekly { lesson } if weekly => Some((
+                Entry::Weekly { lesson } if matches!(view, PlannerView::Weekly(day) if day == lesson.weekday) => Some((
                     id,
                     entry.clone(),
                     lesson.weekday,
@@ -398,12 +441,22 @@ impl Planner {
             })
             .collect();
         entries.sort_by(|a, b| (a.2, a.3, a.4).cmp(&(b.2, b.3, b.4)));
+        if entries.is_empty() {
+            body.append(&text(
+                if weekly {
+                    "На этот день уроков пока нет"
+                } else {
+                    "Список пуст"
+                },
+                "muted",
+            ));
+            return;
+        }
         let group = adw::PreferencesGroup::new();
         for (id, entry, _, _, label) in entries {
             let subtitle = match &entry {
                 Entry::Weekly { lesson } => format!(
-                    "{} · {}–{}",
-                    WEEKDAYS[usize::from(lesson.weekday)],
+                    "{}–{}",
                     lesson.time.format("%H:%M"),
                     lesson.end.format("%H:%M")
                 ),
@@ -419,13 +472,13 @@ impl Planner {
                 .title(label)
                 .subtitle(&subtitle)
                 .build();
-            let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+            let edit = gtk::Button::from_icon_name("sd-flex-edit-symbolic");
             edit.set_tooltip_text(Some("Изменить"));
             edit.add_css_class("flat");
             edit.set_valign(gtk::Align::Center);
             let context = EditContext::new(self, body, window, view);
             edit.connect_clicked(move |_| context.open(Some((id, &entry))));
-            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
+            let remove = gtk::Button::from_icon_name("sd-flex-delete-symbolic");
             remove.set_tooltip_text(Some("Удалить"));
             remove.add_css_class("flat");
             remove.set_valign(gtk::Align::Center);
@@ -436,34 +489,25 @@ impl Planner {
             group.add(&row);
         }
         body.append(&group);
-        let add = gtk::Button::with_label(if weekly {
-            "Добавить урок"
-        } else {
-            "Добавить вещь"
-        });
-        add.set_halign(gtk::Align::Start);
-        let context = EditContext::new(self, body, window, view);
-        add.connect_clicked(move |_| context.open(None));
-        body.append(&add);
     }
 }
 
 #[derive(Copy, Clone)]
 enum PlannerView {
-    Weekly,
+    Weekly(u8),
     Items(NaiveDate),
     Backpack(NaiveDate),
 }
 
 impl PlannerView {
     fn weekly(self) -> bool {
-        matches!(self, Self::Weekly)
+        matches!(self, Self::Weekly(_))
     }
 
     fn date(self) -> Option<NaiveDate> {
         match self {
             Self::Items(date) | Self::Backpack(date) => Some(date),
-            Self::Weekly => None,
+            Self::Weekly(_) => None,
         }
     }
 }
@@ -560,6 +604,10 @@ impl EditContext {
             &["Всегда", "По предмету", "На дату"]
         };
         let choice = gtk::DropDown::from_strings(choices);
+        if let PlannerView::Weekly(day) = self.view {
+            choice.set_selected(u32::from(day));
+        }
+        crate::forms::guard_wheel(&choice);
         form.append(&choice);
         let time_fields = weekly.then(|| {
             (
@@ -568,6 +616,34 @@ impl EditContext {
                 entry(&form, "Кабинет", ""),
             )
         });
+        if let Some((start, end, _)) = &time_fields
+            && let Ok(bells) = self
+                .planner
+                .items
+                .data()
+                .bells
+                .clone()
+                .unwrap_or_default()
+                .slots()
+        {
+            let lesson_day = choice.selected() as u8;
+            let data = self.planner.items.data();
+            let last_end = data
+                .planner()
+                .values()
+                .filter_map(|entry| match entry {
+                    Entry::Weekly { lesson } if lesson.weekday == lesson_day => Some(lesson.end),
+                    _ => None,
+                })
+                .max();
+            if let Some(bell) = bells
+                .iter()
+                .find(|bell| last_end.is_none_or(|end| bell.start >= end))
+            {
+                start.set_text(&bell.start.format("%H:%M").to_string());
+                end.set_text(&bell.end.format("%H:%M").to_string());
+            }
+        }
         let pack_fields = (!weekly).then(|| {
             let subject = entry(&form, "Для какого предмета", "");
             let calendar = gtk::Calendar::new();

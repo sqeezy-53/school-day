@@ -88,12 +88,6 @@ fn latest() -> Result<Release, String> {
     Ok(release)
 }
 
-#[derive(Clone, Copy)]
-pub enum Preference {
-    Automatic,
-    Badge,
-}
-
 fn popover_parts(button: &gtk::MenuButton, version: &str) -> (gtk::Popover, gtk::Box, gtk::Button) {
     let popover = gtk::Popover::new();
     popover.set_position(gtk::PositionType::Top);
@@ -111,7 +105,7 @@ fn popover_parts(button: &gtk::MenuButton, version: &str) -> (gtk::Popover, gtk:
     description.append(&text("Обновления", "settings-title"));
     description.append(&text(version, "muted"));
     heading.append(&description);
-    let check = gtk::Button::from_icon_name("view-refresh-symbolic");
+    let check = gtk::Button::from_icon_name("sd-flex-sync-symbolic");
     check.add_css_class("flat");
     check.add_css_class("circular");
     check.set_valign(gtk::Align::Center);
@@ -142,68 +136,13 @@ fn preference_switch(parent: &gtk::Box, title: &str, active: bool) -> gtk::Switc
     switch
 }
 
-fn append_badge_switch(
-    box_: &gtk::Box,
-    enabled: bool,
-    save: impl Fn(bool) -> Result<(), String> + 'static,
-    feedback: &gtk::Label,
-) {
-    let check = preference_switch(box_, "Показывать индикатор обновления", enabled);
-    let saved = Cell::new(enabled);
-    let feedback = feedback.downgrade();
-    check.connect_active_notify(move |check| {
-        let active = check.is_active();
-        if active == saved.get() {
-            return;
-        }
-        match save(active) {
-            Ok(()) => saved.set(active),
-            Err(error) => {
-                crate::storage::log_update_error(&format!(
-                    "Настройка индикатора обновлений: {error}"
-                ));
-                check.set_active(saved.get());
-                if let Some(feedback) = feedback.upgrade() {
-                    notify(&feedback, SAVE_FAILED);
-                }
-            }
-        }
-    });
-}
-
 fn indicator_button() -> (gtk::MenuButton, gtk::Box) {
     let indicator = gtk::MenuButton::new();
     indicator.set_direction(gtk::ArrowType::Up);
-    let icon = gtk::DrawingArea::new();
-    icon.set_content_width(16);
-    icon.set_content_height(16);
+    let icon = gtk::Image::from_icon_name("sd-flex-download-symbolic");
+    icon.set_pixel_size(16);
     icon.set_halign(gtk::Align::Center);
     icon.set_valign(gtk::Align::Center);
-    icon.set_draw_func(|icon, context, width, height| {
-        let color = icon.color();
-        let _ = context.save();
-        context.translate(f64::from(width - 16) / 2.0, f64::from(height - 16) / 2.0);
-        context.set_source_rgba(
-            color.red().into(),
-            color.green().into(),
-            color.blue().into(),
-            color.alpha().into(),
-        );
-        context.set_line_width(1.7);
-        context.set_line_cap(gtk::cairo::LineCap::Round);
-        context.set_line_join(gtk::cairo::LineJoin::Round);
-        context.move_to(8.0, 2.0);
-        context.line_to(8.0, 10.0);
-        context.move_to(4.5, 6.5);
-        context.line_to(8.0, 10.0);
-        context.line_to(11.5, 6.5);
-        context.move_to(3.0, 11.0);
-        context.line_to(3.0, 14.0);
-        context.line_to(13.0, 14.0);
-        context.line_to(13.0, 11.0);
-        let _ = context.stroke();
-        let _ = context.restore();
-    });
     let glyph = gtk::Overlay::new();
     glyph.set_halign(gtk::Align::Center);
     glyph.set_valign(gtk::Align::Center);
@@ -228,12 +167,11 @@ fn indicator_button() -> (gtk::MenuButton, gtk::Box) {
 
 pub fn indicator(
     automatic: bool,
-    badge: bool,
-    on_change: impl Fn(Preference, bool) -> Result<(), String> + 'static,
+    on_change: impl Fn(bool) -> Result<(), String> + 'static,
 ) -> gtk::MenuButton {
     #[cfg(target_os = "linux")]
     if std::path::Path::new("/.flatpak-info").is_file() {
-        return flatpak::indicator(automatic, badge, on_change);
+        return flatpak::indicator(automatic, on_change);
     }
     let (indicator, dot) = indicator_button();
     let (popover, root, check) = popover_parts(&indicator, &format!("Версия {VERSION}"));
@@ -345,28 +283,13 @@ pub fn indicator(
             }
         }
     });
-    let on_change = Rc::new(on_change);
-    let save_badge = Rc::clone(&on_change);
-    let view_badge = Rc::clone(&view);
-    append_badge_switch(
-        &preferences,
-        badge,
-        move |active| {
-            save_badge(Preference::Badge, active)?;
-            if let Some(dot) = view_badge.dot.upgrade() {
-                dot.set_visible(active && view_badge.release.borrow().is_some());
-            }
-            Ok(())
-        },
-        &feedback,
-    );
     let saving = Rc::clone(&view);
     let saved_automatic = Cell::new(automatic);
     automatic_check.connect_active_notify(move |button| {
         if button.is_active() == saved_automatic.get() {
             return;
         }
-        match on_change(Preference::Automatic, button.is_active()) {
+        match on_change(button.is_active()) {
             Ok(()) => {
                 saved_automatic.set(button.is_active());
                 if button.is_active() {
@@ -540,7 +463,7 @@ impl UpdateView {
             indicator.set_tooltip_text(Some(&available));
         }
         if let Some(dot) = self.dot.upgrade() {
-            dot.set_visible(crate::settings::display().update_badge);
+            dot.set_visible(true);
         }
         let body: String = release
             .body
@@ -574,7 +497,7 @@ mod tests {
         adw::init().unwrap();
         let attempts = Rc::new(Cell::new(0));
         let recorded = Rc::clone(&attempts);
-        let indicator = indicator(false, true, move |_, _| {
+        let indicator = indicator(false, move |_| {
             recorded.set(recorded.get() + 1);
             Err("Нет доступа для записи".into())
         });

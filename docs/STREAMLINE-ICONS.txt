@@ -1,0 +1,24 @@
+Streamline Flex Remix icons by Streamline
+https://www.streamlinehq.com/
+Source: https://github.com/webalys-hq/streamline-vectors/tree/52d750c9ce051e51cb181b7a78932120c48541d0/flex/remix
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Adapted for themed GTK symbols and Android vector drawables.
+
+calendar: flex/remix/interface-essential/calendar-mark.svg
+computer: flex/remix/computer-devices/laptop.svg
+day: flex/remix/interface-essential/horizontal-slider-2.svg
+download: flex/remix/interface-essential/download-tray.svg
+edit: flex/remix/interface-essential/pencil-square.svg
+exit: flex/remix/interface-essential/logout-1.svg
+export: flex/remix/interface-essential/upload-box-1.svg
+help: flex/remix/interface-essential/help-chat-1.svg
+import: flex/remix/interface-essential/download-box-1.svg
+info: flex/remix/interface-essential/information-circle.svg
+search: flex/remix/interface-essential/magnifying-glass.svg
+settings: flex/remix/interface-essential/cog.svg
+tasks: flex/remix/interface-essential/notepad-text.svg
+
+School Day drew the following basic controls: add, back, check, close, dropdown, more, next, previous, sync.
+
+The backpack and desktop trash icons were drawn for School Day.

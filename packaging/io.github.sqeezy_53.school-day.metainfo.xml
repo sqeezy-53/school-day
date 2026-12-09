@@ -27,6 +27,12 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-09">
+      <description>
+        <p>Attach files to homework, view photos, drag lessons to reorder them and shift the entire day’s timetable.</p>
+        <p xml:lang="ru">Вложения к ДЗ, просмотр фотографий, перестановка уроков перетаскиванием и сдвиг расписания на день.</p>
+      </description>
+    </release>
     <release version="1.1.2" date="2026-12-02">
       <description>
         <p>Fixed synchronization when the same homework is linked to a lesson on one device and stored separately on another.</p>

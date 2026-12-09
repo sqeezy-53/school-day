@@ -13,7 +13,6 @@ pub enum Theme {
 #[serde(default)]
 pub struct Settings {
     pub display: DisplayOptions,
-    pub class: String,
     pub theme: Theme,
     pub light_from: NaiveTime,
     pub dark_from: NaiveTime,
@@ -27,7 +26,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             display: DisplayOptions::default(),
-            class: String::new(),
             theme: Theme::Auto,
             light_from: NaiveTime::from_hms_opt(7, 0, 0).unwrap(),
             dark_from: NaiveTime::from_hms_opt(20, 0, 0).unwrap(),
@@ -62,9 +60,6 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
     if !(1..=180).contains(&settings.old_lesson_days) {
         return Err("Срок скрытия должен быть от 1 до 180 дней".to_string());
     }
-    if settings.class.contains('\0') {
-        return Err("Недопустимые символы в названии класса".to_string());
-    }
     if settings.theme == Theme::Auto && settings.light_from == settings.dark_from {
         return Err("Укажите разное время для светлой и тёмной темы".to_string());
     }
@@ -82,12 +77,9 @@ pub struct DisplayOptions {
     pub finished: bool,
     pub compact: bool,
     pub compact_status: bool,
-    pub animations: bool,
-    pub seasonal: HolidayStyle,
     pub wheel: bool,
     pub confirm_delete: bool,
     pub auto_backup: bool,
-    pub update_badge: bool,
     pub reminders: bool,
 }
 impl Default for DisplayOptions {
@@ -99,22 +91,10 @@ impl Default for DisplayOptions {
             finished: true,
             compact: false,
             compact_status: false,
-            animations: true,
-            seasonal: HolidayStyle::Calendar,
             wheel: false,
             confirm_delete: true,
             auto_backup: true,
-            update_badge: true,
             reminders: false,
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HolidayStyle {
-    #[default]
-    Calendar,
-    Always,
-    Off,
 }

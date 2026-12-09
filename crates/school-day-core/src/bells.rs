@@ -1,6 +1,6 @@
 use chrono::{Duration, NaiveTime};
 
-use crate::lessons::Lesson;
+use crate::lessons::{DayOptions, Lesson};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BellSchedule {
@@ -26,7 +26,24 @@ pub struct Bell {
 }
 
 impl BellSchedule {
+    pub fn slots_for_day(&self, options: DayOptions) -> Result<Vec<Bell>, String> {
+        options.validate()?;
+        self.build_slots(self.minutes_for_day(options))
+    }
+
+    pub fn minutes_for_day(&self, options: DayOptions) -> u32 {
+        options
+            .short_minutes
+            .map_or(self.lesson_minutes, |minutes| {
+                self.lesson_minutes.min(u32::from(minutes))
+            })
+    }
+
     pub fn slots(&self) -> Result<Vec<Bell>, String> {
+        self.build_slots(self.lesson_minutes)
+    }
+
+    fn build_slots(&self, lesson_minutes: u32) -> Result<Vec<Bell>, String> {
         if ![40, 45].contains(&self.lesson_minutes) {
             return Err("Длительность урока: 40 или 45 минут".to_string());
         }
@@ -40,7 +57,7 @@ impl BellSchedule {
         let mut slots = Vec::with_capacity(self.breaks.len() + 1);
         let mut start = self.first_start;
         for index in 0..=self.breaks.len() {
-            let end = add_minutes(start, self.lesson_minutes)?;
+            let end = add_minutes(start, lesson_minutes)?;
             slots.push(Bell { start, end });
             if let Some(minutes) = self.breaks.get(index) {
                 start = add_minutes(end, *minutes)?;

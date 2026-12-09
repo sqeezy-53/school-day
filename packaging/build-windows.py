@@ -203,6 +203,7 @@ def build(args, downloads, stage, output):
         shutil.copy2(PROJECT / f"packaging/icons/png/school-day-{size}.png", target)
     shutil.copytree(prefix / "share/licenses", payload / "share/licenses/msys2")
     shutil.copy2(PROJECT / "packaging/NOTICE", payload / "NOTICE")
+    shutil.copy2(PROJECT / "docs/privacy/PRIVACY.txt", payload / "PRIVACY.txt")
     app_licenses = payload / "share/licenses/school-day"
     app_licenses.mkdir(parents=True, exist_ok=True)
     shutil.copy2(PROJECT / "LICENSE", app_licenses / "LICENSE")

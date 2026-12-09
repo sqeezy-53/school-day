@@ -2,6 +2,7 @@
 //! TLS authentication against the saved keys on both sides.
 
 mod exchange;
+mod files;
 mod profile;
 mod transport;
 

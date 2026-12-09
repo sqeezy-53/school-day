@@ -30,6 +30,9 @@ BrandingText "Школьный день"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalledApp
 !define MUI_FINISHPAGE_RUN_TEXT "Открыть приложение"
+!define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\PRIVACY.txt"
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Политика конфиденциальности"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_FINISHPAGE_LINK "GitHub"
 !define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/sqeezy-53/school-day"
 !insertmacro MUI_PAGE_WELCOME

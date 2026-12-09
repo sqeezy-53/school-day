@@ -181,7 +181,7 @@ pub fn install(
     skip.add_css_class("flat");
     let spacer = column(0);
     spacer.set_hexpand(true);
-    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    let back = gtk::Button::from_icon_name("sd-flex-previous-symbolic");
     back.set_tooltip_text(Some("Назад"));
     back.add_css_class("flat");
     let next = gtk::Button::with_label("Далее");

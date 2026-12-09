@@ -94,21 +94,29 @@ pub fn about(group: &adw::PreferencesGroup) {
     project.add_suffix(&link);
     project.set_activatable_widget(Some(&link));
     group.add(&project);
-    action(group, "Техническая информация", |row| {
-        let Some(parent) = row.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
-        let info = storage::device_id()
-            .map(|id| format!("Идентификатор устройства: {id}"))
-            .unwrap_or_else(|error| error);
-        let dialog = adw::AlertDialog::builder()
-            .heading("Техническая информация")
-            .body(info)
-            .build();
-        dialog.add_response("close", "Закрыть");
-        dialog.set_close_response("close");
-        dialog.present(Some(&parent));
-    });
+    action(
+        group,
+        "Политика конфиденциальности",
+        |row| {
+            let dialog = adw::AlertDialog::builder()
+                .heading("Политика конфиденциальности")
+                .build();
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .min_content_height(260)
+                .max_content_height(380)
+                .propagate_natural_height(true)
+                .build();
+            let policy = crate::text(include_str!("../docs/privacy/PRIVACY.txt"), "body");
+            policy.set_max_width_chars(56);
+            policy.set_selectable(true);
+            scroll.set_child(Some(&policy));
+            dialog.set_extra_child(Some(&scroll));
+            dialog.add_response("close", "Закрыть");
+            dialog.set_close_response("close");
+            dialog.present(Some(row));
+        },
+    );
 }
 
 pub fn system_requirements() -> adw::PreferencesGroup {
@@ -212,18 +220,10 @@ fn choose_import(
                 return;
             }
         };
-        let Some(path) = file.path() else {
-            notify(&status, "Выберите локальный файл");
-            return;
-        };
-        let data = match gio::spawn_blocking(move || storage::read_import(&path)).await {
-            Ok(Ok(data)) => data,
-            Ok(Err(e)) => {
-                notify(&status, &e);
-                return;
-            }
-            Err(_) => {
-                notify(&status, "Не удалось прочитать файл");
+        let data = match read_import(&file).await {
+            Ok(data) => data,
+            Err(error) => {
+                notify(&status, &error);
                 return;
             }
         };
@@ -250,6 +250,29 @@ fn choose_import(
             Err(e) => notify(&status, &e),
         }
     });
+}
+
+async fn read_import(file: &gio::File) -> Result<SchoolData, String> {
+    let stream = file
+        .read_future(glib::Priority::DEFAULT)
+        .await
+        .map_err(|error| format!("Не удалось открыть файл: {error}"))?;
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = crate::lessons::MAX_BYTES + 1 - bytes.len();
+        let chunk = stream
+            .read_bytes_future(remaining.min(64 * 1024), glib::Priority::DEFAULT)
+            .await
+            .map_err(|error| format!("Не удалось прочитать файл: {error}"))?;
+        if chunk.is_empty() {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > crate::lessons::MAX_BYTES {
+            return Err("Файл превышает 32 МиБ".into());
+        }
+    }
+    SchoolData::decode(&bytes).map(|(data, _)| data)
 }
 
 fn restore(model: Option<&Lessons>, data: SchoolData) -> Result<&'static str, String> {

@@ -143,14 +143,13 @@ async fn watch(
 }
 fn set_badge(dot: &glib::WeakRef<gtk::Box>, available: bool) {
     if let Some(dot) = dot.upgrade() {
-        dot.set_visible(available && crate::settings::display().update_badge);
+        dot.set_visible(available);
     }
 }
 
 pub fn indicator(
     automatic: bool,
-    badge: bool,
-    save: impl Fn(super::Preference, bool) -> Result<(), String> + 'static,
+    save: impl Fn(bool) -> Result<(), String> + 'static,
 ) -> gtk::MenuButton {
     let (button, dot) = super::indicator_button();
     let (_, body, check) = super::popover_parts(&button, &format!("Версия {}", super::VERSION));
@@ -184,23 +183,6 @@ pub fn indicator(
             },
         );
     });
-    let save = Rc::new(save);
-    let save_badge = Rc::clone(&save);
-    let update = install.downgrade();
-    let badge_dot = dot.downgrade();
-    super::append_badge_switch(
-        &preferences,
-        badge,
-        move |value| {
-            save_badge(super::Preference::Badge, value)?;
-            set_badge(
-                &badge_dot,
-                update.upgrade().is_some_and(|button| button.is_visible()),
-            );
-            Ok(())
-        },
-        &feedback,
-    );
     let state = Rc::new(RefCell::new(None::<Monitor>));
     let generation = Rc::new(Cell::new(0u64));
     let (label, action, icon) = (feedback.downgrade(), install.downgrade(), dot.downgrade());
@@ -273,7 +255,7 @@ pub fn indicator(
         if value == saved.get() {
             return;
         }
-        match save(super::Preference::Automatic, value) {
+        match save(value) {
             Ok(()) => {
                 saved.set(value);
                 if value {

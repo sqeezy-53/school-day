@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 const ALPN: &[u8] = b"school-day-lan/4";
+const ALPN_WITH_FILES: &[u8] = b"school-day-lan/4+files";
+const ALPN_FILE_TRANSFER: &[u8] = b"school-day-files/1";
 const CONTROL: usize = 1024;
 const HANDSHAKE: Duration = Duration::from_secs(6);
 const SESSION: Duration = Duration::from_secs(180);
@@ -392,7 +394,15 @@ impl Tls {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 identity.key.clone(),
             )));
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = if pinned.is_some() {
+            vec![
+                ALPN_WITH_FILES.to_vec(),
+                ALPN.to_vec(),
+                ALPN_FILE_TRANSFER.to_vec(),
+            ]
+        } else {
+            vec![ALPN.to_vec()]
+        };
         config.session_storage = Arc::new(NoServerSessionStorage {});
         config.send_tls13_tickets = 0;
         let mut conn = ServerConnection::new(Arc::new(config)).map_err(|_| Error::Crypto)?;
@@ -401,14 +411,20 @@ impl Tls {
             conn.complete_io(&mut io)
                 .map_err(|_| Error::UntrustedDevice)?;
         }
-        if conn.alpn_protocol() != Some(ALPN) {
+        if conn.alpn_protocol().is_none() {
             return Err(Error::InvalidMessage);
         }
         io.deadline = limit;
         Ok(Tls::Server(Box::new(StreamOwned::new(conn, io))))
     }
 
-    fn client(identity: &Identity, peer: &Peer, cancel: Cancel, limit: Instant) -> Result<Self> {
+    fn client(
+        identity: &Identity,
+        peer: &Peer,
+        cancel: Cancel,
+        limit: Instant,
+        transfer: bool,
+    ) -> Result<Self> {
         cancel.check()?;
         peer.validate(identity)?;
         let tcp = TcpStream::connect_timeout(&peer.endpoint.into(), HANDSHAKE)?;
@@ -425,7 +441,11 @@ impl Tls {
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
                 identity.key.clone(),
             )));
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = if transfer {
+            vec![ALPN_FILE_TRANSFER.to_vec()]
+        } else {
+            vec![ALPN_WITH_FILES.to_vec(), ALPN.to_vec()]
+        };
         config.resumption = Resumption::disabled();
         let name = ServerName::try_from("school-day.local").map_err(|_| Error::Crypto)?;
         let mut conn = ClientConnection::new(Arc::new(config), name).map_err(|_| Error::Crypto)?;
@@ -434,7 +454,7 @@ impl Tls {
             conn.complete_io(&mut io)
                 .map_err(|_| Error::UntrustedDevice)?;
         }
-        if conn.alpn_protocol() != Some(ALPN) {
+        if conn.alpn_protocol().is_none() {
             return Err(Error::InvalidMessage);
         }
         io.deadline = limit;
@@ -479,7 +499,26 @@ pub(crate) struct Channel(Tls);
 
 impl Channel {
     pub(crate) fn connect(identity: &Identity, peer: &Peer, cancel: Cancel) -> Result<Self> {
-        Tls::client(identity, peer, cancel, Instant::now() + SESSION).map(Self)
+        Tls::client(identity, peer, cancel, Instant::now() + SESSION, false).map(Self)
+    }
+
+    pub(crate) fn connect_files(identity: &Identity, peer: &Peer, cancel: Cancel) -> Result<Self> {
+        Tls::client(identity, peer, cancel, Instant::now() + SESSION, true).map(Self)
+    }
+
+    fn protocol(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Tls::Server(io) => io.conn.alpn_protocol(),
+            Tls::Client(io) => io.conn.alpn_protocol(),
+        }
+    }
+
+    pub(crate) fn is_file_transfer(&self) -> bool {
+        self.protocol() == Some(ALPN_FILE_TRANSFER)
+    }
+
+    pub(crate) fn supports_files(&self) -> bool {
+        self.protocol() == Some(ALPN_WITH_FILES)
     }
 
     pub(crate) fn accept_trusted<'a>(
@@ -857,6 +896,7 @@ mod tests {
                 &desk,
                 Cancel::default(),
                 Instant::now() + Duration::from_secs(4),
+                false,
             ) {
                 let mut channel = Channel(tls);
                 assert!(channel.receive(10, 32).is_err());

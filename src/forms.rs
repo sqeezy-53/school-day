@@ -39,14 +39,59 @@ pub fn homework_editor(height: i32) -> (gtk::ScrolledWindow, gtk::TextView) {
     editor.set_right_margin(10);
     let scroll = gtk::ScrolledWindow::new();
     scroll.add_css_class("homework-editor");
+    scroll.set_overflow(gtk::Overflow::Hidden);
     scroll.set_min_content_height(height);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(&editor));
     (scroll, editor)
 }
 
-pub fn dialog_keys(window: &adw::Window, cancel: &gtk::Button, save: Option<&gtk::Button>) {
-    crate::seasonal::inherit_palette(window);
+pub fn form_dialog(
+    title: &str,
+    width: i32,
+    height: i32,
+    content: &impl IsA<gtk::Widget>,
+) -> adw::Dialog {
+    let dialog = adw::Dialog::builder()
+        .title(title)
+        .content_width(width)
+        .content_height(height)
+        .child(content)
+        .build();
+    dismiss_outside(&dialog);
+    dialog
+}
+
+pub fn dismiss_outside(dialog: &adw::Dialog) {
+    let events = gtk::EventControllerLegacy::new();
+    events.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = dialog.downgrade();
+    events.connect_event(move |_, event| {
+        if event.event_type() != gtk::gdk::EventType::ButtonRelease {
+            return Propagation::Proceed;
+        }
+        let (Some(dialog), Some((x, y))) = (weak.upgrade(), event.position()) else {
+            return Propagation::Proceed;
+        };
+        let Some(root) = dialog.root().and_downcast::<gtk::Window>() else {
+            return Propagation::Proceed;
+        };
+        if let Some(bounds) = dialog.child().and_then(|child| child.compute_bounds(&root))
+            && !bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
+        {
+            dialog.close();
+            return Propagation::Stop;
+        }
+        Propagation::Proceed
+    });
+    dialog.add_controller(events);
+}
+
+pub fn dialog_keys(
+    window: &impl IsA<gtk::Widget>,
+    cancel: &gtk::Button,
+    save: Option<&gtk::Button>,
+) {
     let escape = gtk::EventControllerKey::new();
     let cancel = cancel.downgrade();
     escape.connect_key_pressed(move |_, key, _, _| {

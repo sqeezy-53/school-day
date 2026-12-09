@@ -3,7 +3,6 @@ use chrono::NaiveTime;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::forms::{self, CLASS_LIMIT};
 use crate::tutorial::Anchor;
 use crate::{column, notify, primary, text};
 
@@ -52,18 +51,8 @@ thread_local! { static DISPLAY: Cell<DisplayOptions> = Cell::new(DisplayOptions:
 pub fn display() -> DisplayOptions {
     DISPLAY.get()
 }
-thread_local! { static APPEARANCE: gtk::gio::SimpleAction = gtk::gio::SimpleAction::new("appearance",None); }
-pub fn watch_appearance(callback: impl Fn() + 'static) -> gtk::glib::SignalHandlerId {
-    APPEARANCE.with(|action| action.connect_activate(move |_, _| callback()))
-}
-pub fn disconnect_appearance(id: gtk::glib::SignalHandlerId) {
-    APPEARANCE.with(|action| action.disconnect(id));
-}
 pub fn set_display(value: DisplayOptions) {
-    let previous = DISPLAY.replace(value);
-    if previous.seasonal != value.seasonal || previous.animations != value.animations {
-        APPEARANCE.with(|a| a.activate(None));
-    }
+    DISPLAY.set(value);
     crate::forms::set_wheel(value.wheel);
 }
 
@@ -77,37 +66,22 @@ pub fn apply_color_scheme(settings: &Settings) {
     adw::StyleManager::default().set_color_scheme(scheme);
 }
 
-fn apply_settings(settings: &Settings, brand: &gtk::Label) {
-    apply_color_scheme(settings);
-
-    let title = if settings.class.is_empty() {
-        "Школьный день".to_string()
-    } else {
-        format!("Школьный день · {}", settings.class)
-    };
-
-    brand.set_text(&title);
-    brand.set_tooltip_text(Some(&title));
-}
-
 pub fn settings_page(
     items: Option<&crate::lessons::Lessons>,
     status: &gtk::Label,
-    brand: &gtk::Label,
     service: &gtk::Box,
     loaded: Result<Settings, String>,
     sync: Option<&crate::sync_host::Host>,
 ) -> gtk::Box {
     let container = column(14);
     container.append(&settings_form(
-        status, brand, &container, service, items, loaded, sync,
+        status, &container, service, items, loaded, sync,
     ));
     container
 }
 
 fn settings_form(
     status: &gtk::Label,
-    brand: &gtk::Label,
     container: &gtk::Box,
     service: &gtk::Box,
     items: Option<&crate::lessons::Lessons>,
@@ -123,7 +97,7 @@ fn settings_form(
     title.set_hexpand(true);
     heading.append(&title);
     let help = gtk::MenuButton::builder()
-        .icon_name("help-browser-symbolic")
+        .icon_name("sd-flex-help-symbolic")
         .tooltip_text("Помощь")
         .build();
     help.add_css_class("flat");
@@ -137,7 +111,7 @@ fn settings_form(
         Ok(settings) => settings,
 
         Err(error) => {
-            service.append(&crate::updates::indicator(false, true, |_, _| {
+            service.append(&crate::updates::indicator(false, |_| {
                 Err("Сначала восстановите настройки приложения".into())
             }));
             page.append(&text(
@@ -145,7 +119,7 @@ fn settings_form(
                 "form-error",
             ));
             let reset = primary("Восстановить настройки по умолчанию");
-            let (status, brand, container) = (status.clone(), brand.clone(), container.downgrade());
+            let (status, container) = (status.clone(), container.downgrade());
             let weak_service = service.downgrade();
             let items = items.cloned();
             let sync = sync.cloned();
@@ -161,7 +135,6 @@ fn settings_form(
                         if let Some(service) = weak_service.upgrade() {
                             container.append(&settings_form(
                                 &status,
-                                &brand,
                                 &container,
                                 &service,
                                 items.as_ref(),
@@ -189,7 +162,7 @@ fn settings_form(
         }
     };
 
-    apply_settings(&loaded, brand);
+    apply_color_scheme(&loaded);
 
     let stack = gtk::Stack::new();
     stack.set_hhomogeneous(false);
@@ -197,13 +170,6 @@ fn settings_form(
     stack.add_named(&page, Some("home"));
     let general = adw::PreferencesGroup::builder().title("Общие").build();
     page.append(&general);
-    let class = adw::EntryRow::builder().title("Класс").build();
-    class.set_text(&loaded.class);
-    general.add(&class);
-    let class_error = text("", "form-error");
-    class_error.set_visible(false);
-    page.append(&class_error);
-
     let theme = gtk::DropDown::from_strings(&["Светлая", "Тёмная"]);
     let mut child = theme.first_child();
     while let Some(widget) = child {
@@ -245,14 +211,11 @@ fn settings_form(
     let current = Rc::new(RefCell::new(loaded));
     let saved = Rc::clone(&current);
 
-    let weak_class = class.downgrade();
-    let weak_class_error = class_error.downgrade();
     let weak_theme = theme.downgrade();
     let weak_hide_old = hide_old.downgrade();
     let weak_days = days.downgrade();
 
     let weak_status = status.downgrade();
-    let weak_brand = brand.downgrade();
 
     let updating = Rc::new(Cell::new(false));
     let updating_controls = updating.clone();
@@ -263,42 +226,16 @@ fn settings_form(
             return;
         }
 
-        let (
-            Some(class),
-            Some(class_error),
-            Some(theme),
-            Some(status),
-            Some(brand),
-            Some(hide_old),
-            Some(days),
-        ) = (
-            weak_class.upgrade(),
-            weak_class_error.upgrade(),
+        let (Some(theme), Some(status), Some(hide_old), Some(days)) = (
             weak_theme.upgrade(),
             weak_status.upgrade(),
-            weak_brand.upgrade(),
             weak_hide_old.upgrade(),
             weak_days.upgrade(),
-        )
-        else {
+        ) else {
             return;
         };
 
-        let entered_class = class.text();
-        let mut class_value = entered_class.trim().to_string();
-        if let Some(error) =
-            forms::length_error(&class_value, saved.borrow().class.trim(), CLASS_LIMIT)
-        {
-            notify(&class_error, &error);
-            class_value = saved.borrow().class.clone();
-        } else {
-            class_error.set_visible(false);
-            if entered_class == saved.borrow().class {
-                class_value = saved.borrow().class.clone();
-            }
-        }
         let candidate = Settings {
-            class: class_value,
             theme: if theme.selected() == 1 {
                 Theme::Dark
             } else {
@@ -316,7 +253,7 @@ fn settings_form(
 
         match save_settings(&candidate) {
             Ok(()) => {
-                apply_settings(&candidate, &brand);
+                apply_color_scheme(&candidate);
                 *saved.borrow_mut() = candidate;
 
                 notify(&status, "Настройки сохранены");
@@ -325,7 +262,6 @@ fn settings_form(
             Err(error) => {
                 let old = saved.borrow();
                 updating.set(true);
-                class.set_text(&old.class);
                 theme.set_selected(u32::from(old.theme == Theme::Dark));
                 hide_old.set_active(old.hide_old_lessons);
                 days.set_value(f64::from(old.old_lesson_days));
@@ -334,13 +270,6 @@ fn settings_form(
             }
         }
     });
-
-    let callback = Rc::clone(&commit);
-    class.connect_entry_activated(move |_| callback());
-    let callback = Rc::clone(&commit);
-    let focus = gtk::EventControllerFocus::new();
-    focus.connect_leave(move |_| callback());
-    class.add_controller(focus);
 
     let callback = Rc::clone(&commit);
     theme.connect_selected_notify(move |_| callback());
@@ -373,8 +302,6 @@ fn settings_form(
             });
         *pending_save.borrow_mut() = Some(source);
     });
-    let class_save = queue.clone();
-    class.connect_changed(move |_| class_save());
     days.connect_value_changed(move |_| queue());
     let flush = move || {
         let source = pending.borrow_mut().take();
@@ -457,21 +384,13 @@ fn settings_form(
     });
 
     let update_settings = Rc::clone(&current);
-    let (automatic_updates, badge) = {
-        let settings = current.borrow();
-        (settings.check_updates, settings.display.update_badge)
-    };
+    let automatic_updates = current.borrow().check_updates;
     service.append(&crate::updates::indicator(
         automatic_updates,
-        badge,
-        move |preference, enabled| {
+        move |enabled| {
             let mut candidate = update_settings.borrow().clone();
-            match preference {
-                crate::updates::Preference::Automatic => candidate.check_updates = enabled,
-                crate::updates::Preference::Badge => candidate.display.update_badge = enabled,
-            }
+            candidate.check_updates = enabled;
             save_settings(&candidate)?;
-            set_display(candidate.display);
             *update_settings.borrow_mut() = candidate;
             Ok(())
         },
@@ -540,52 +459,6 @@ fn settings_form(
             });
             group.add(&row);
         }
-        if key == "appearance" {
-            let mode = gtk::DropDown::from_strings(&["По календарю", "Всегда", "Выключено"]);
-            crate::forms::guard_wheel(&mode);
-            let index = |mode| match mode {
-                HolidayStyle::Calendar => 0,
-                HolidayStyle::Always => 1,
-                HolidayStyle::Off => 2,
-            };
-            mode.set_selected(index(current.borrow().display.seasonal));
-            mode.set_widget_name("holiday-mode");
-            mode.set_tooltip_text(Some(
-                "В режиме «Всегда» между праздниками используется оформление ближайшего праздника.",
-            ));
-            let holiday = column(5);
-            crate::margins(&holiday, 8);
-            let label = text("Праздничное оформление", "section");
-            label.set_mnemonic_widget(Some(&mode));
-            holiday.append(&label);
-            holiday.append(&mode);
-            group.add(&holiday);
-            let (state, feedback) = (current.clone(), status.downgrade());
-            mode.connect_selected_notify(move |mode| {
-                let mut next = state.borrow().clone();
-                let old = next.display.seasonal;
-                next.display.seasonal = match mode.selected() {
-                    0 => HolidayStyle::Calendar,
-                    1 => HolidayStyle::Always,
-                    _ => HolidayStyle::Off,
-                };
-                if next.display.seasonal == old {
-                    return;
-                }
-                match save_settings(&next) {
-                    Ok(()) => {
-                        set_display(next.display);
-                        *state.borrow_mut() = next;
-                    }
-                    Err(e) => {
-                        mode.set_selected(index(old));
-                        if let Some(label) = feedback.upgrade() {
-                            notify(&label, &e);
-                        }
-                    }
-                }
-            });
-        }
     }
 
     let layout = column(0);
@@ -596,7 +469,7 @@ fn settings_form(
 fn subpage(stack: &gtk::Stack, key: &str, title: &str, parent: &'static str) -> gtk::Box {
     let page = column(14);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    let back = gtk::Button::from_icon_name("sd-flex-previous-symbolic");
     back.set_tooltip_text(Some("Назад к настройкам"));
     back.add_css_class("flat");
     back.set_valign(gtk::Align::Center);
@@ -605,6 +478,7 @@ fn subpage(stack: &gtk::Stack, key: &str, title: &str, parent: &'static str) -> 
     title.set_hexpand(true);
     title.set_valign(gtk::Align::Center);
     header.append(&title);
+    header.set_margin_top(3);
     page.append(&header);
     let weak = stack.downgrade();
     back.connect_clicked(move |_| {
@@ -628,7 +502,7 @@ fn link(
         .subtitle(subtitle)
         .activatable(true)
         .build();
-    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row.add_suffix(&gtk::Image::from_icon_name("sd-flex-next-symbolic"));
     let weak = stack.downgrade();
     row.connect_activated(move |_| {
         if let Some(stack) = weak.upgrade() {
@@ -644,13 +518,8 @@ fn preference_groups() -> Vec<(&'static str, &'static str, Vec<Choice>)> {
     vec![
         (
             "appearance",
-            "Оформление и анимации",
-            vec![
-                ("Компактный режим", |s| &mut s.compact),
-                ("Анимации праздников", |s| {
-                    &mut s.animations
-                }),
-            ],
+            "Оформление",
+            vec![("Компактный режим", |s| &mut s.compact)],
         ),
         (
             "schedule",
@@ -699,7 +568,6 @@ mod tests {
     fn legacy_settings_keep_values_and_default_to_no_hiding() -> Result<(), serde_json::Error> {
         let settings: Settings =
             serde_json::from_str(r#"{"class":"9Б","theme":"dark","check_updates":true}"#)?;
-        assert_eq!(settings.class, "9Б");
         assert!(settings.theme == Theme::Dark);
         assert!(settings.check_updates);
         assert!(!settings.hide_old_lessons);
@@ -712,7 +580,6 @@ mod tests {
     fn legacy_renderer_is_ignored_while_other_settings_round_trip() -> Result<(), serde_json::Error>
     {
         let original = Settings {
-            class: "10Б".into(),
             theme: Theme::Dark,
             check_updates: true,
             hide_old_lessons: true,
@@ -735,7 +602,6 @@ mod tests {
     fn hiding_settings_survive_round_trips_and_other_changes() -> Result<(), serde_json::Error> {
         for days in [1, 14, 180] {
             let original = Settings {
-                class: "9Б".into(),
                 hide_old_lessons: true,
                 old_lesson_days: days,
                 ..Settings::default()
@@ -743,7 +609,6 @@ mod tests {
             let mut loaded: Settings = serde_json::from_str(&serde_json::to_string(&original)?)?;
             assert!(loaded == original);
             loaded.theme = Theme::Dark;
-            loaded.class = "10Б".into();
             loaded.check_updates = true;
             loaded.bells.lesson_minutes = 45;
             let reloaded: Settings = serde_json::from_str(&serde_json::to_string(&loaded)?)?;
@@ -798,9 +663,13 @@ mod tests {
     fn automatic_theme_migrates_once_and_preserves_other_preferences() {
         let original: Settings = serde_json::from_str(
             r#"{"class":"9Б","theme":"auto","light_from":"09:00:00","dark_from":"18:00:00",
-                "check_updates":true,"display":{"seasonal":"always","compact":true}}"#,
+                "check_updates":true,"display":{"seasonal":"always","animations":false,"compact":true}}"#,
         )
         .unwrap();
+        assert!(original.display.compact);
+        let saved = serde_json::to_value(&original).unwrap();
+        assert!(saved["display"].get("seasonal").is_none());
+        assert!(saved["display"].get("animations").is_none());
         for (hour, theme) in [(12, Theme::Light), (21, Theme::Dark)] {
             let mut migrated = original.clone();
             assert!(migrate_theme(

@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod bells;
 pub mod forms;
 pub mod lessons;

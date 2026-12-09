@@ -29,7 +29,7 @@ struct IdentityFile {
 }
 
 pub struct Profile {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     pub(crate) identity: Identity,
 }
 

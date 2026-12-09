@@ -1,5 +1,5 @@
-<!-- Material Icons by Google, Apache-2.0. -->
+<!-- School Day -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#000000" android:pathData="M9.29 6.71c-.39.39-.39 1.02 0 1.41L13.17 12l-3.88 3.88c-.39.39-.39 1.02 0 1.41.39.39 1.02.39 1.41 0l4.59-4.59c.39-.39.39-1.02 0-1.41L10.7 6.7c-.38-.38-1.02-.38-1.41.01z" />
+    android:width="24dp" android:height="24dp" android:viewportWidth="14" android:viewportHeight="14">
+    <path android:fillColor="#000000" android:pathData="M5.2 1.65a.85.85 0 0 0-1.2 1.2L8.15 7 4 11.15a.85.85 0 0 0 1.2 1.2l4.75-4.75a.85.85 0 0 0 0-1.2z" />
 </vector>

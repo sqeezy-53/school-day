@@ -223,6 +223,10 @@ impl Profile {
             cancel.clone(),
             std::time::Duration::from_millis(poll),
         )?;
+        if link.is_file_transfer() {
+            super::files::exchange(&self.root, &mut link, true)?;
+            return Ok(Outcome::Unchanged);
+        }
         self.check_hold(peer.id())?;
         let mut state = self.state(peer)?;
         let current = self.read_schedule()?;
@@ -237,6 +241,7 @@ impl Profile {
         }
         if recovery.is_none() && local_status.clean && remote.clean {
             link.send_control(DECISION, &Action::Unchanged)?;
+            super::files::announce(&self.root, &mut link, true);
             return Ok(Outcome::Unchanged);
         }
         if !begin_write() {
@@ -306,6 +311,7 @@ impl Profile {
         // retransmit the same ID even if the socket closes immediately afterwards.
         self.commit(&mut state, id)?;
         self.resume_host(&mut link, &mut state, Action::Commit(id))?;
+        super::files::announce(&self.root, &mut link, true);
         Ok(Outcome::Synchronized)
     }
 
@@ -323,11 +329,22 @@ impl Profile {
         mode: SessionMode,
         review: impl FnOnce(&Review, &[Side]) -> Option<Vec<Side>>,
     ) -> Result<Outcome> {
+        self.join_detecting_files(cancel, mode, review, &mut false)
+    }
+
+    pub fn join_detecting_files(
+        &self,
+        cancel: Cancel,
+        mode: SessionMode,
+        review: impl FnOnce(&Review, &[Side]) -> Option<Vec<Side>>,
+        supports_files: &mut bool,
+    ) -> Result<Outcome> {
         let _lease = self.session()?;
         let peer = self.peer()?.ok_or(Error::UntrustedDevice)?;
         self.check_hold(peer.id())?;
         let mut state = self.state(&peer)?;
         let mut link = Channel::connect(&self.identity, &peer, cancel.clone())?;
+        *supports_files = link.supports_files();
         let remote: Status = link.receive_control(STATUS)?;
         verify_status(&remote, peer.id())?;
         let current = self.read_schedule()?;
@@ -347,6 +364,7 @@ impl Profile {
                     && local.pending.is_none()
                     && remote.pending.is_none() =>
             {
+                super::files::announce(&self.root, &mut link, false);
                 return Ok(Outcome::Unchanged);
             }
             action => return self.resume_client(&mut link, &mut state, action),
@@ -405,6 +423,7 @@ impl Profile {
                 .resume_client(&mut link, &mut state, Action::Commit(id))
                 .map(|outcome| {
                     if outcome == Outcome::Resumed {
+                        super::files::announce(&self.root, &mut link, false);
                         Outcome::Synchronized
                     } else {
                         outcome
@@ -554,6 +573,67 @@ mod tests {
         });
         assert!(host.peer().unwrap().is_some());
         assert!(client.peer().unwrap().is_some());
+    }
+
+    #[test]
+    fn attachments_sync_metadata_and_download_in_both_directions_on_request() {
+        use crate::attachments::Store;
+        let fixture = Fixture::new();
+        let host_path = fixture.profile("host");
+        let phone_path = fixture.profile("phone");
+        let (host, phone) = paired(&host_path, &phone_path);
+        let host_files = Store::new(&host_path);
+        let phone_files = Store::new(&phone_path);
+        let owner = RecordId::new_v4();
+        let host_file = host_files
+            .add(owner, "Листок.pdf", &b"desktop file"[..])
+            .unwrap();
+        let phone_file = phone_files
+            .add(owner, "Фотография.png", &b"phone file"[..])
+            .unwrap();
+        let exchange_files = || {
+            let listener = TcpListener::bind(host.peer().unwrap().unwrap().endpoint()).unwrap();
+            std::thread::scope(|scope| {
+                let desktop = scope.spawn(|| {
+                    host.serve_in(
+                        listener,
+                        Cancel::default(),
+                        SessionMode::Automatic,
+                        || panic!("attachment exchange must not write schedule"),
+                        |_, _| unreachable!(),
+                    )
+                });
+                phone.sync_files(Cancel::default()).unwrap();
+                assert_eq!(desktop.join().unwrap().unwrap(), Outcome::Unchanged);
+            });
+        };
+        assert_eq!(
+            exchange(&host, &phone, |_| Some(Vec::new())),
+            (Outcome::Synchronized, Outcome::Synchronized)
+        );
+        assert_eq!(
+            host_files.list(owner).unwrap(),
+            phone_files.list(owner).unwrap()
+        );
+        assert!(host_files.local_path(&phone_file).is_none());
+        assert!(phone_files.local_path(&host_file).is_none());
+
+        host_files.request(phone_file.id).unwrap();
+        phone_files.request(host_file.id).unwrap();
+        exchange_files();
+        assert_eq!(
+            fs::read(host_files.local_path(&phone_file).unwrap()).unwrap(),
+            b"phone file"
+        );
+        assert_eq!(
+            fs::read(phone_files.local_path(&host_file).unwrap()).unwrap(),
+            b"desktop file"
+        );
+
+        host_files.remove(host_file.id).unwrap();
+        exchange_files();
+        assert_eq!(phone_files.list(owner).unwrap(), vec![phone_file]);
+        assert!(phone_files.local_path(&host_file).is_none());
     }
 
     #[test]
@@ -730,7 +810,7 @@ mod tests {
         let b_initial = lesson(20, 9, "Телефон");
         let task =
             json!({"id":RecordId::from_u128(30),"title":"История","body":"Тест","completed":false});
-        save(&a, vec![a_initial.clone()], vec![task.clone()]);
+        save(&a, vec![a_initial], vec![task.clone()]);
         save(&b, vec![b_initial.clone()], vec![]);
         assert_eq!(
             exchange(&host, &client, |view| {
@@ -754,7 +834,7 @@ mod tests {
         );
         save(
             &b,
-            vec![lesson(10, 8, "Версия телефона"), b_initial.clone()],
+            vec![lesson(10, 8, "Версия телефона"), b_initial],
             vec![task],
         );
         assert_eq!(

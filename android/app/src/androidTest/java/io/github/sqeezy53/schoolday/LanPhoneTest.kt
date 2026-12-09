@@ -196,7 +196,6 @@ class LanPhoneTest {
         assertNull(model.lanPrompt)
         screenshot(File(work, "auto-synced.png"))
 
-        ui.runOnIdle { model.changeLanBackground(true) }
         File(work, "auto-ready").writeText("1")
         ui.waitUntil(25_000) { File(work, "auto-go-background").isFile }
         val activity = ui.activity

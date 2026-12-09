@@ -35,14 +35,13 @@ pub fn populate(
         .subtitle("Показать QR-код")
         .activatable(true)
         .build();
-    connect.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    connect.add_suffix(&gtk::Image::from_icon_name("sd-flex-next-symbolic"));
     group.add(&connect);
     let open = adw::ActionRow::builder()
         .title("Устройства")
-        .subtitle("Посмотреть подключения или запустить обмен")
         .activatable(true)
         .build();
-    open.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    open.add_suffix(&gtk::Image::from_icon_name("sd-flex-next-symbolic"));
     group.add(&open);
     let advanced = adw::ExpanderRow::builder()
         .title("Параметры обмена")
@@ -58,31 +57,6 @@ pub fn populate(
     mode.set_widget_name("sync-mode");
     advanced.add_row(&mode);
 
-    let background = adw::SwitchRow::builder()
-        .title("Работать при закрытом окне")
-        .subtitle("Продолжать обмен до выхода из приложения")
-        .active(host.background())
-        .sensitive(host.mode() == Mode::Automatic)
-        .build();
-    if Host::background_available() {
-        advanced.add_row(&background);
-        let quit = adw::ActionRow::builder()
-            .title("Завершить работу")
-            .activatable(true)
-            .build();
-        quit.add_suffix(&gtk::Image::from_icon_name("application-exit-symbolic"));
-        quit.connect_activated(|row| {
-            if let Some(app) = row
-                .root()
-                .and_downcast::<gtk::Window>()
-                .and_then(|w| w.application())
-            {
-                app.quit();
-            }
-        });
-        advanced.add_row(&quit);
-    }
-    let background_ref = background.downgrade();
     let config = host.clone();
     let feedback = status.downgrade();
     mode.connect_selected_notify(move |row| {
@@ -93,23 +67,6 @@ pub fn populate(
             && let Err(error) = config.set_mode(choice)
         {
             row.set_selected(config.mode().index());
-            if let Some(feedback) = feedback.upgrade() {
-                notify(&feedback, &error);
-            }
-        }
-        if let Some(background) = background_ref.upgrade() {
-            background.set_sensitive(config.mode() == Mode::Automatic);
-            background.set_active(config.background());
-        }
-    });
-    let config = host.clone();
-    let feedback = status.downgrade();
-    background.connect_active_notify(move |row| {
-        if config.mode() == Mode::Automatic
-            && row.is_active() != config.background()
-            && let Err(error) = config.set_background(row.is_active())
-        {
-            row.set_active(config.background());
             if let Some(feedback) = feedback.upgrade() {
                 notify(&feedback, &error);
             }
@@ -140,11 +97,12 @@ fn device_dialog(
 ) {
     let dialog = adw::Dialog::builder()
         .title("Синхронизация")
-        .content_width(580)
-        .content_height(250)
+        .content_width(480)
+        .content_height(330)
         .build();
-    let body = column(12);
-    margins(&body, 18);
+    crate::forms::dismiss_outside(&dialog);
+    let body = column(10);
+    margins(&body, 16);
     let tools = adw::ToolbarView::new();
     tools.add_top_bar(&adw::HeaderBar::new());
     let scroll = gtk::ScrolledWindow::new();
@@ -202,8 +160,12 @@ fn device_dialog(
     let device_ids = Rc::new(std::cell::RefCell::new(Vec::<RecordId>::new()));
     let revoke = gtk::Button::with_label("Отключить устройство");
     revoke.add_css_class("flat");
-    controls.append(&exchange);
-    controls.append(&pair);
+    let actions = adw::WrapBox::new();
+    actions.set_child_spacing(8);
+    actions.set_line_spacing(8);
+    actions.append(&exchange);
+    actions.append(&pair);
+    controls.append(&actions);
     let manage = gtk::Expander::new(Some("Управление устройствами"));
     let management = column(6);
     management.append(&devices);
@@ -244,12 +206,8 @@ fn device_dialog(
             if let Some(manage) = manage.upgrade() {
                 manage.set_visible(paired);
             }
-            let labels: Vec<_> = peers
-                .iter()
-                .map(|id| {
-                    let code = id.simple().to_string();
-                    format!("Устройство {}", &code[code.len() - 6..])
-                })
+            let labels: Vec<_> = (1..=peers.len())
+                .map(|index| format!("Телефон {index}"))
                 .collect();
             device_names.splice(
                 0,
@@ -258,7 +216,7 @@ fn device_dialog(
             );
             *ids.borrow_mut() = peers;
             if let Some(devices) = devices.upgrade() {
-                devices.set_visible(paired);
+                devices.set_visible(labels.len() > 1);
                 devices.set_selected(if paired {
                     0
                 } else {
@@ -298,7 +256,6 @@ fn device_dialog(
         let dialog = dialog.downgrade();
         let controls = controls.downgrade();
         let stage = stage.downgrade();
-        let host = host.clone();
         move |action: Action| {
             let (Some(controls), Some(stage)) = (controls.upgrade(), stage.upgrade()) else {
                 return;
@@ -652,7 +609,7 @@ fn show_invite(stage: &gtk::Box, code: &str) {
         return;
     };
     stage.append(&text(
-        "На телефоне откройте «Синхронизация» и нажмите «Сканировать QR».",
+        "Отсканируйте QR-код в приложении на телефоне.",
         "section",
     ));
     let view = gtk::DrawingArea::builder()
@@ -664,8 +621,20 @@ fn show_invite(stage: &gtk::Box, code: &str) {
         let modules = qr.width();
         let size = (width.min(height) / (modules as i32 + 8)).max(1);
         let offset = (width.min(height) - size * modules as i32) / 2;
+        let radius = 14.0_f64;
+        let (w, h) = (f64::from(width), f64::from(height));
+        let turn = std::f64::consts::FRAC_PI_2;
+        for (x, y, start) in [
+            (w - radius, radius, -turn),
+            (w - radius, h - radius, 0.0),
+            (radius, h - radius, turn),
+            (radius, radius, 2.0 * turn),
+        ] {
+            cr.arc(x, y, radius, start, start + turn);
+        }
+        cr.close_path();
         cr.set_source_rgb(1.0, 1.0, 1.0);
-        let _ = cr.paint();
+        let _ = cr.fill();
         cr.set_source_rgb(0.0, 0.0, 0.0);
         for row in 0..modules {
             for col in 0..modules {
@@ -682,8 +651,7 @@ fn show_invite(stage: &gtk::Box, code: &str) {
         let _ = cr.fill();
     });
     stage.append(&view);
-    stage.append(&text("Код действует 2 минуты.", "muted"));
-    let manual = gtk::Expander::new(Some("Показать код для ручного ввода"));
+    let manual = gtk::Expander::new(Some("Ввести код вручную"));
     let field = text(code, "section");
     field.set_selectable(true);
     manual.set_child(Some(&field));

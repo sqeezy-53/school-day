@@ -30,6 +30,7 @@ internal class LanFailure(message: String) : Exception(message)
 
 internal object LanRuntime {
     // The Store and JobService operate on the same files, even during Activity startup.
+    val files = Executors.newSingleThreadExecutor()
     val worker = Executors.newSingleThreadExecutor()
     val backgroundOperation = AtomicLong()
     @Volatile var foreground = false
@@ -53,7 +54,13 @@ class LanBackground : JobService() {
             try {
                 if (!LanRuntime.foreground && enabled(this) && hasUnmeteredRoute()) {
                     // A background task never approves a first merge or conflict.
-                    Core.lanCommand(filesDir.path, "auto", "", operation, LanObserver { null })
+                    val reply = org.json.JSONObject(
+                        Core.lanCommand(filesDir.path, "auto", "", operation, LanObserver { null })
+                    )
+                    if (reply.optBoolean("supports_files") &&
+                        reply.value("result") in setOf("unchanged", "applied", "receipt")) {
+                        runCatching { syncAttachments(this@LanBackground, operation) }
+                    }
                 }
             } finally {
                 LanRuntime.backgroundOperation.compareAndSet(operation, 0)
@@ -88,8 +95,7 @@ class LanBackground : JobService() {
 
         private fun enabled(context: Context): Boolean {
             val preferences = context.getSharedPreferences("display", Context.MODE_PRIVATE)
-            return LanMode.read(preferences) == LanMode.Automatic &&
-                preferences.getBoolean("lan_background", false)
+            return LanMode.read(preferences) == LanMode.Automatic
         }
 
         fun update(context: Context, enabled: Boolean): Boolean {

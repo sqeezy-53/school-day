@@ -32,6 +32,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     sourceSets["main"].jniLibs.srcDir(nativeLibs)
+    sourceSets["main"].assets.srcDir(root.resolve("docs/privacy"))
 }
 val rustBuild = tasks.register<Exec>("buildRust") {
     inputs.files(root.resolve("Cargo.lock"),root.resolve("Cargo.toml"), root.resolve("crates"),rootProject.file("build-rust.py"))

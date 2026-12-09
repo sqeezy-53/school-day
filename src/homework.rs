@@ -25,7 +25,7 @@ pub fn homework_page(status: &gtk::Label, lessons: Lessons, undo: Option<&UndoHa
     let completed = gtk::Expander::new(None);
     let complete_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     completed.set_valign(gtk::Align::Center);
-    let clear = gtk::Button::from_icon_name("user-trash-symbolic");
+    let clear = gtk::Button::from_icon_name("sd-flex-delete-symbolic");
     clear.set_tooltip_text(Some("Очистить выполненные"));
     clear.update_property(&[gtk::accessible::Property::Label("Очистить выполненные")]);
     clear.add_css_class("flat");
@@ -193,15 +193,25 @@ impl HomeworkList {
             self.open.append(&text(message, "muted"));
         }
 
+        let attachments = if self.lessons.is_practice() {
+            Vec::new()
+        } else {
+            crate::attachments::catalog()
+        };
         for task in tasks {
-            self.append_task(task, focus);
+            self.append_task(task, focus, &attachments);
         }
         if matches!(focus, Some(RowFocus::Add)) {
             self.add.grab_focus();
         }
     }
 
-    fn append_task(self: &Rc<Self>, task: Homework, focus: Option<RowFocus>) {
+    fn append_task(
+        self: &Rc<Self>,
+        task: Homework,
+        focus: Option<RowFocus>,
+        attachments: &[school_day_core::attachments::Attachment],
+    ) {
         let id = task.id;
         let task_is_done = task.completed;
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -225,8 +235,16 @@ impl HomeworkList {
             details.append(&text("Без урока", "section"));
         }
         details.append(&text(&task.body, "muted"));
+        if !self.lessons.is_practice() {
+            crate::attachments::preview(
+                &details,
+                attachments,
+                &attachment_owners(&self.lessons, id),
+                &self.status,
+            );
+        }
 
-        let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+        let edit = gtk::Button::from_icon_name("sd-flex-edit-symbolic");
         edit.add_css_class("flat");
         edit.set_tooltip_text(Some("Изменить ДЗ"));
         edit.set_valign(gtk::Align::Start);
@@ -237,7 +255,7 @@ impl HomeworkList {
             }
         });
 
-        let delete = gtk::Button::from_icon_name("user-trash-symbolic");
+        let delete = gtk::Button::from_icon_name("sd-flex-delete-symbolic");
         delete.add_css_class("flat");
         delete.set_tooltip_text(Some("Удалить ДЗ"));
         delete.set_valign(gtk::Align::Start);
@@ -312,6 +330,7 @@ impl HomeworkList {
 
         row.append(&checkbox);
         row.append(&details);
+
         row.append(&edit);
         row.append(&delete);
         let group = if task.completed {
@@ -377,7 +396,7 @@ impl HomeworkList {
             existing.as_deref(),
             &settings,
             today,
-            false,
+            true,
             Some(initial_date),
         );
         if choices.is_empty() {
@@ -398,19 +417,21 @@ impl HomeworkList {
         };
         let root = column(0);
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&text(heading, "section")));
+        let title = gtk::Label::new(Some(heading));
+        title.add_css_class("section");
+        header.set_title_widget(Some(&title));
         root.append(&header);
 
-        let form = column(24);
-        margins(&form, 20);
+        let form = column(14);
+        margins(&form, 18);
         let date_group = column(8);
         date_group.append(&text("Дата урока", "section"));
         let dates = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let date_menu = date_button(&calendar);
         date_menu.set_hexpand(true);
         for (icon, offset, label) in [
-            ("go-previous-symbolic", -1, "Предыдущий день"),
-            ("go-next-symbolic", 1, "Следующий день"),
+            ("sd-flex-previous-symbolic", -1, "Предыдущий день"),
+            ("sd-flex-next-symbolic", 1, "Следующий день"),
         ] {
             let button = gtk::Button::from_icon_name(icon);
             button.set_tooltip_text(Some(label));
@@ -446,10 +467,6 @@ impl HomeworkList {
         selector_label.set_hexpand(true);
         selector_label.set_mnemonic_widget(Some(&selector));
         selection_heading.append(&selector_label);
-        let show_all = gtk::CheckButton::with_label("Показать все уроки");
-        let has_filter = settings.hide_old_lessons && !matches!(id, Some(HomeworkId::Linked(_)));
-        show_all.set_visible(has_filter);
-        selection_heading.append(&show_all);
         lesson_group.append(&selection_heading);
         lesson_group.append(&selector);
         let has_lessons = choices.borrow().iter().any(|(id, _)| id.is_some());
@@ -457,7 +474,7 @@ impl HomeworkList {
         empty_day.set_visible(!has_lessons);
         selector.set_visible(has_lessons);
         selector_label.set_visible(has_lessons);
-        selection_heading.set_visible(has_lessons || has_filter);
+        selection_heading.set_visible(has_lessons);
         lesson_group.append(&empty_day);
         form.append(&lesson_group);
 
@@ -503,7 +520,7 @@ impl HomeworkList {
         let weak_empty_day = empty_day.downgrade();
         let weak_selector_label = selector_label.downgrade();
         let weak_selection_heading = selection_heading.downgrade();
-        let rebuild: Rc<dyn Fn(NaiveDate, bool)> = Rc::new(move |date, show_all| {
+        let rebuild: Rc<dyn Fn(NaiveDate)> = Rc::new(move |date| {
             let Some(lesson_selector) = lesson_selector.upgrade() else {
                 return;
             };
@@ -516,7 +533,7 @@ impl HomeworkList {
                 selected_task.as_deref(),
                 &settings,
                 chrono::Local::now().date_naive(),
-                show_all,
+                true,
                 Some(date),
             );
             let position = updated
@@ -532,7 +549,7 @@ impl HomeworkList {
                 label.set_visible(has_lessons);
             }
             if let Some(heading) = weak_selection_heading.upgrade() {
-                heading.set_visible(has_lessons || has_filter);
+                heading.set_visible(has_lessons);
             }
             let labels: Vec<_> = updated.iter().map(|(_, label)| label.as_str()).collect();
             let model = gtk::StringList::new(&labels);
@@ -542,26 +559,11 @@ impl HomeworkList {
             lesson_selector.set_model(Some(&model));
             lesson_selector.set_selected(position);
         });
-        let callback = Rc::clone(&rebuild);
-        let weak_show_all = show_all.downgrade();
-        calendar.connect_date_notify(move |calendar| {
-            let show_all = weak_show_all
-                .upgrade()
-                .is_some_and(|button| button.is_active());
-            callback(selected_date(calendar), show_all);
-        });
-        let weak_calendar = calendar.downgrade();
-        show_all.connect_toggled(move |button| {
-            if let Some(calendar) = weak_calendar.upgrade() {
-                rebuild(selected_date(&calendar), button.is_active());
-            }
-        });
+        calendar.connect_date_notify(move |calendar| rebuild(selected_date(calendar)));
         form.append(&standalone);
 
         let editor_group = column(8);
-        editor_group.set_vexpand(true);
         let (scroll, editor) = forms::homework_editor(112);
-        scroll.set_vexpand(true);
         let buffer = editor.buffer();
         if let Some(task) = &existing {
             buffer.set_text(&task.body);
@@ -578,6 +580,14 @@ impl HomeworkList {
         editor_group.append(&scroll);
         let feedback = forms::error_label(&editor_group, &scroll);
         form.append(&editor_group);
+        let attachment_area = column(3);
+        editor_group.append(&attachment_area);
+        let attachment_draft = (!self.lessons.is_practice()).then(|| {
+            crate::attachments::Draft::new(
+                &attachment_area,
+                id.map_or_else(Vec::new, |id| attachment_owners(&self.lessons, id)),
+            )
+        });
         form.append(&optional_date);
 
         for (entry, error) in [(&subject, &subject_error), (&due, &due_error)] {
@@ -595,6 +605,8 @@ impl HomeworkList {
         let form_scroll = gtk::ScrolledWindow::new();
         form_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         form_scroll.set_vexpand(true);
+        form_scroll.set_max_content_height(510);
+        form_scroll.set_propagate_natural_height(true);
         form_scroll.set_child(Some(&form));
         root.append(&form_scroll);
         actions.set_margin_start(24);
@@ -603,15 +615,8 @@ impl HomeworkList {
         actions.set_margin_bottom(16);
         root.append(&actions);
 
-        let window = adw::Window::builder()
-            .title(heading)
-            .default_width(520)
-            .default_height(600)
-            .modal(true)
-            .transient_for(&parent)
-            .content(&root)
-            .build();
-        window.set_destroy_with_parent(true);
+        let height = if existing.is_some() { 514 } else { 474 };
+        let window = forms::form_dialog(heading, 520, height, &root);
         let weak_window = window.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(window) = weak_window.upgrade() {
@@ -722,6 +727,18 @@ impl HomeworkList {
                         "Домашнее задание сохранено".to_string()
                     };
                     notify(&list.status, &message);
+                    if let Some(draft) = &attachment_draft {
+                        let weak = Rc::downgrade(&list);
+                        draft.save(
+                            list.lessons.homework_record_id(saved),
+                            &list.status,
+                            move || {
+                                if let Some(list) = weak.upgrade() {
+                                    list.render(None);
+                                }
+                            },
+                        );
+                    }
                     if let Some(window) = weak_window.upgrade() {
                         window.close();
                     }
@@ -729,9 +746,17 @@ impl HomeworkList {
                 Err(error) => notify(&feedback, &error),
             }
         });
-        window.present();
+        window.present(Some(&parent));
         initial_focus.grab_focus();
     }
+}
+
+fn attachment_owners(lessons: &Lessons, task: HomeworkId) -> Vec<RecordId> {
+    let mut owners: Vec<_> = lessons.homework_record_id(task).into_iter().collect();
+    if let HomeworkId::Linked(lesson) = task {
+        owners.push(lesson);
+    }
+    owners
 }
 
 fn lesson_choices(

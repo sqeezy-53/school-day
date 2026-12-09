@@ -1,7 +1,6 @@
 window { background: @window_bg_color; color: @window_fg_color; }
 headerbar { background: @headerbar_bg_color; box-shadow: none; border-bottom: 1px solid alpha(@window_fg_color, 0.10); min-height: 48px; }
 .brand { font-size: 12px; font-weight: 600; opacity: 0.65; }
-.brand-logo { color: @headerbar_fg_color; background: alpha(@headerbar_fg_color, 0.12); border-radius: 5px; }
 .page-title { font-size: 23px; font-weight: 600; padding: 0 1px; }
 .muted { opacity: 0.60; }
 .section { font-size: 13px; font-weight: 500; }
@@ -17,21 +16,21 @@ headerbar { background: @headerbar_bg_color; box-shadow: none; border-bottom: 1p
     transition: background-color 150ms, color 150ms;
 }
 .navigation button.nav:hover {
-    background-color: var(--sd-hover, alpha(@headerbar_fg_color, 0.07));
+    background-color: alpha(@headerbar_fg_color, 0.07);
 }
 .navigation button.nav:checked {
-    background-color: var(--sd-selected, alpha(@window_fg_color, 0.12));
+    background-color: alpha(@window_fg_color, 0.12);
     color: @window_fg_color;
 }
 .navigation button.nav:checked:hover {
-    background-color: var(--sd-selected-hover, alpha(@window_fg_color, 0.16));
+    background-color: alpha(@window_fg_color, 0.16);
 }
 .navigation button.nav:active,
 .navigation button.nav:checked:active {
-    background-color: var(--sd-active, alpha(@window_fg_color, 0.22));
+    background-color: alpha(@window_fg_color, 0.22);
 }
 .navigation button.nav:focus-visible {
-    outline: 2px solid var(--sd-control, @accent_bg_color);
+    outline: 2px solid @accent_bg_color;
     outline-offset: -2px;
 }
 .panel { padding: 20px 0; border-top: 1px solid alpha(@window_fg_color, 0.10); }
@@ -42,7 +41,64 @@ button.primary:hover { background: alpha(@window_fg_color, 0.15); }
 entry { background: @view_bg_color; color: @view_fg_color; border: 1px solid alpha(@window_fg_color, 0.15); padding: 8px 10px; border-radius: 6px; }
 entry:focus-within { border-color: alpha(@window_fg_color, 0.55); }
 .form-error { color: @error_color; }
-.homework-editor { border: 1px solid alpha(@window_fg_color, 0.15); border-radius: 10px; }
+popover.school-search {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    border-radius: 19px;
+}
+popover.school-search > contents {
+    background: @popover_bg_color;
+    border-radius: 19px;
+    padding: 8px;
+    border: 1px solid alpha(@window_fg_color, 0.13);
+}
+popover.school-search .school-search-field {
+    background: @view_bg_color;
+    border: 1px solid alpha(@window_fg_color, 0.14);
+    border-radius: 13px;
+    box-shadow: none;
+    outline: none;
+    min-height: 34px;
+    padding: 2px 11px;
+}
+popover.school-search .school-search-field:focus-within {
+    border-color: alpha(@window_fg_color, 0.44);
+    box-shadow: none;
+    outline: none;
+}
+
+.homework-editor {
+    border: 1px solid alpha(@window_fg_color, 0.15);
+    border-radius: 10px;
+    background-color: @view_bg_color;
+}
+.homework-editor > viewport, .homework-editor textview, .homework-editor textview > text {
+    background-color: transparent;
+}
+.lesson-extras {
+    background-color: @card_bg_color;
+    border-radius: 10px;
+    padding: 10px;
+}
+calendar.school-calendar {
+    border-radius: 10px;
+    padding: 4px;
+    border-color: transparent;
+}
+calendar.school-calendar > header {
+    border-radius: 8px;
+    margin-bottom: 4px;
+}
+calendar.school-calendar > grid > label {
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 7px;
+}
+calendar.school-calendar > grid > label:selected {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
 .homework-editor:focus-within { border-color: alpha(@window_fg_color, 0.55); }
 .undo-bar { padding: 8px 16px; border-top: 1px solid alpha(@window_fg_color, 0.15); background: @headerbar_bg_color; }
 .status { opacity: 0.80; padding-top: 12px; border-top: 1px solid alpha(@window_fg_color, 0.10); }
@@ -135,3 +191,24 @@ button.clear-completed {
   font-size: 24px;
   font-weight: 600;
 }
+
+.lesson-reorderable {
+  border-radius: 8px;
+  transition: background-color 140ms ease;
+}
+
+.lesson-reorderable:hover {
+  background: alpha(currentColor, 0.07);
+}
+
+.lesson-reorderable.drop-target {
+  background: alpha(@accent_color, 0.17);
+  box-shadow: inset 0 0 0 1px @accent_color;
+}
+
+.lesson-reorderable.dragged {
+  background: alpha(@accent_color, 0.10);
+}
+
+.attachment-link { padding: 2px 6px; min-height: 24px; }
+.attachment-photo { background-color: #141416; }

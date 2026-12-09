@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use crate::forms::{HOMEWORK_LIMIT, SUBJECT_LIMIT, length_error};
 
+mod day_timing;
+pub use day_timing::DaySlot;
 mod history;
 pub mod planner;
 pub mod sync;
@@ -77,7 +79,7 @@ pub struct DayOptions {
 }
 
 impl DayOptions {
-    fn validate(self) -> Result<(), String> {
+    pub(crate) fn validate(self) -> Result<(), String> {
         if self
             .short_minutes
             .is_some_and(|minutes| !(1..=MAX_SHORT_MINUTES).contains(&minutes))
@@ -88,15 +90,14 @@ impl DayOptions {
     }
 
     pub fn end_time(self, lesson: &Lesson) -> NaiveTime {
-        self.short_minutes.map_or(lesson.end, |minutes| {
-            let (end, overflow) = lesson
-                .time
-                .overflowing_add_signed(chrono::Duration::minutes(minutes.into()));
-            if overflow == 0 {
-                lesson.end.min(end)
-            } else {
-                lesson.end
-            }
+        self.limit_end(lesson.time, lesson.end)
+    }
+
+    pub(crate) fn limit_end(self, start: NaiveTime, end: NaiveTime) -> NaiveTime {
+        self.short_minutes.map_or(end, |minutes| {
+            let (limit, overflow) =
+                start.overflowing_add_signed(chrono::Duration::minutes(minutes.into()));
+            if overflow == 0 { end.min(limit) } else { end }
         })
     }
 }
@@ -639,12 +640,32 @@ impl SchoolData {
 impl Lessons {
     pub fn store_lesson(
         &self,
+        lesson: Lesson,
+        id: Option<RecordId>,
+    ) -> Result<Vec<RecordId>, String> {
+        self.save_lesson(lesson, id, None)
+    }
+
+    pub fn edit_first_lesson(
+        &self,
+        lesson: Lesson,
+        expected: DaySlot,
+    ) -> Result<Vec<RecordId>, String> {
+        self.save_lesson(lesson, Some(expected.id), Some(expected))
+    }
+
+    fn save_lesson(
+        &self,
         mut lesson: Lesson,
         id: Option<RecordId>,
+        shift_from: Option<DaySlot>,
     ) -> Result<Vec<RecordId>, String> {
         lesson.id = id.unwrap_or_else(RecordId::new_v4);
         validate_lesson(&lesson)?;
         let mut data = self.0.data.borrow().clone();
+        if let Some(expected) = shift_from {
+            data.shift_following_lessons(lesson.date, expected, lesson.time)?;
+        }
         check_slot(&data.lessons, &lesson)?;
         let previous = id.map(|id| data.lesson_mut(id)).transpose()?;
         for (new, old, limit) in [
@@ -780,6 +801,17 @@ impl Lessons {
             .collect();
         tasks.sort_by_key(|task| (task.date.is_none(), task.date));
         tasks
+    }
+
+    pub fn homework_record_id(&self, homework: HomeworkId) -> Option<RecordId> {
+        match homework {
+            HomeworkId::Pending(id) => Some(id),
+            HomeworkId::Linked(id) => self
+                .borrow()
+                .iter()
+                .find(|lesson| lesson.id == id)
+                .and_then(|lesson| lesson.homework_id),
+        }
     }
 
     pub fn completed_homework_count(&self) -> usize {
@@ -1450,7 +1482,7 @@ mod tests {
             homework: String::new(),
             homework_id: None,
             homework_completed: false,
-            ..lesson.clone()
+            ..lesson
         };
         items.store_lesson(replacement, None).unwrap();
         assert!(items.restore(&removed).is_err());

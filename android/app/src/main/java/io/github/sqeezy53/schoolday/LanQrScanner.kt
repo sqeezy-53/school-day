@@ -15,10 +15,20 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
+import android.graphics.Outline
+import android.view.View
+import android.view.ViewOutlineProvider
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -35,6 +45,7 @@ internal fun LanQrScanner(onClose: () -> Unit, onCode: (String) -> Unit, onError
     val error by rememberUpdatedState(onError)
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val radius = with(LocalDensity.current) { 22.dp.toPx() }
     val scanner = remember(context) { LiveQrCamera(context, { found(it) }, { error(it) }) }
     DisposableEffect(owner, scanner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -48,14 +59,34 @@ internal fun LanQrScanner(onClose: () -> Unit, onCode: (String) -> Unit, onError
     }
     AlertDialog(
         onDismissRequest = onClose,
+        shape = RoundedCornerShape(28.dp),
         title = { Text("Сканировать QR") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Наведите камеру на QR-код School Day на компьютере.")
-                AndroidView(
-                    factory = { TextureView(it).apply { surfaceTextureListener = scanner } },
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                )
+                Text("Наведите камеру на код с компьютера.")
+                Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+                    AndroidView(
+                        factory = {
+                            TextureView(it).apply {
+                                surfaceTextureListener = scanner
+                                outlineProvider = object : ViewOutlineProvider() {
+                                    override fun getOutline(view: View, outline: Outline) {
+                                        outline.setRoundRect(0, 0, view.width, view.height, radius)
+                                    }
+                                }
+                                clipToOutline = true
+                            }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    Canvas(Modifier.fillMaxSize(.67f)) {
+                        drawRoundRect(
+                            color = Color.White,
+                            cornerRadius = CornerRadius(14.dp.toPx()),
+                            style = Stroke(2.dp.toPx()),
+                        )
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
@@ -94,7 +125,7 @@ private class LiveQrCamera(
             val surface = Surface(texture).also { preview = it }
             val reader = ImageReader.newInstance(scanSize.width, scanSize.height, ImageFormat.YUV_420_888, 2)
                 .also { input = it }
-            val thread = HandlerThread("School Day QR").apply { start() }.also { analysis = it }
+            val thread = HandlerThread("SchoolDay-QR").apply { start() }.also { analysis = it }
             var nextFrame = 0L
             reader.setOnImageAvailableListener({ frames ->
                 runCatching {

@@ -136,6 +136,49 @@ class OfflineTest {
     }
 
     @Test
+    fun fileActionsSurviveBusyStoreAndRestoreAnOversizedDocument() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val store = ViewModelProvider(controller.get())[Store::class.java]
+        await(store)
+        val output = File(store.app.cacheDir, "queued-export.json")
+        val attachment = File(store.app.cacheDir, "notes.txt").apply { writeText("Проверка вложения") }
+        store.edit(
+            obj("op" to "save_task", "title" to "Музыка", "body" to "Ноты"),
+            files = listOf(Uri.fromFile(attachment).toString()),
+        )
+        store.backup()
+        store.export(Uri.fromFile(output))
+        await(store)
+        assertTrue(store.message, store.canRestoreBackup)
+        assertTrue(output.readText().contains("Ноты"))
+
+        val source = File(store.app.filesDir, "lessons.json")
+        val size = 32L * 1024 * 1024 + 1
+        java.io.RandomAccessFile(source, "rw").use { it.setLength(size) }
+        store.inspect(Uri.fromFile(output))
+        await(store)
+        store.importData()
+        await(store)
+        assertTrue(source.readText().contains("Ноты"))
+        assertTrue(store.app.filesDir.listFiles()!!.any {
+            it.name.startsWith("before-import-") && it.length() == size
+        })
+        val tasks = store.view!!.getJSONArray("tasks")
+        val item = (0 until tasks.length()).map(tasks::getJSONObject).single {
+            it.getString("title") == "Музыка" && it.getString("body") == "Ноты"
+        }
+        val owner = item.getString("attachment_owner")
+        val files = attachmentAction(store.app, obj("op" to "list", "owner" to owner)).list("files")
+        assertEquals(1, files.size)
+        assertEquals("Проверка вложения", File(files.single().getString("path")).readText())
+        attachmentAction(store.app, obj("op" to "remove", "id" to files.single().getString("id")))
+        store.edit(obj("op" to "delete_task", "id" to item.getString("id"), "linked" to false))
+        await(store)
+        assertEquals("Сохранено", store.message)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
     fun cleanupUndoBellsAndLocalBackup() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val store = ViewModelProvider(controller.get())[Store::class.java]
@@ -150,17 +193,19 @@ class OfflineTest {
             )
         store.edit(obj("op" to "save_lesson", "lesson" to lesson))
         await(store)
-        val id = store.view!!.getJSONArray("tasks").getJSONObject(0).getString("id")
+        val initialTasks = store.view!!.getJSONArray("tasks")
+        assertEquals(store.message, 1, initialTasks.length())
+        val id = initialTasks.getJSONObject(0).getString("id")
         store.edit(obj("op" to "complete", "id" to id, "linked" to true, "done" to true))
         await(store)
         store.edit(obj("op" to "save_task", "title" to "Музыка", "body" to "Ноты"))
         await(store)
         store.backup()
         await(store)
-        assertTrue(store.canRestoreBackup)
+        assertTrue(store.message, store.canRestoreBackup)
         store.edit(obj("op" to "clear_completed", "expected" to 1))
         await(store)
-        assertEquals(1, store.view!!.getJSONArray("tasks").length())
+        assertEquals(store.message, 1, store.view!!.getJSONArray("tasks").length())
         assertEquals(1, store.view!!.getJSONObject("document").getJSONArray("lessons").length())
         assertTrue(store.canUndoCleanup)
         store.undoCleanup()

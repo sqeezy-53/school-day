@@ -338,7 +338,7 @@ class PhoneSmokeTest {
         click("Готово")
         assertArrayEquals(before, document.readBytes())
 
-        ui.runOnIdle { model.theme(true); model.useSystemColors(false) }
+        ui.runOnIdle { model.theme(true) }
         settings.performScrollToNode(hasText("Синхронизация"))
         click("Синхронизация")
         ui.onNodeWithText("Сканировать QR").assertIsDisplayed()

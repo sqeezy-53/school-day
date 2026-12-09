@@ -121,6 +121,9 @@ internal fun PlannerDialog(store: Store, template: Boolean, selectedDate: String
     var removing by rememberSaveable { mutableStateOf<String?>(null) }
     var managing by rememberSaveable { mutableStateOf(false) }
     var date by rememberSaveable(selectedDate) { mutableStateOf(selectedDate) }
+    var weekday by rememberSaveable(selectedDate) {
+        mutableIntStateOf(LocalDate.parse(selectedDate).dayOfWeek.value - 1)
+    }
     val view = store.view ?: return
     val plan = view.getJSONObject("document").optJSONObject("planner") ?: JSONObject()
     val kind = if (template) "weekly" else "pack"
@@ -131,7 +134,7 @@ internal fun PlannerDialog(store: Store, template: Boolean, selectedDate: String
 
     edit?.let { id ->
         val entry = plan.optJSONObject(id)
-        PlannerEditor(store, template, id, entry, date, close = { edit = null })
+        PlannerEditor(store, template, id, entry, date, weekday, close = { edit = null })
         return
     }
     removing?.let { id ->
@@ -162,15 +165,16 @@ internal fun PlannerDialog(store: Store, template: Boolean, selectedDate: String
         title = { Text(if (template) "Шаблон недели" else "Вещи") },
         text = {
             Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
-                if (template && entries.isEmpty()) {
-                    Text("Добавьте уроки, которые повторяются каждую неделю.")
-                }
-                entries.forEach { (id, entry) ->
+                if (template) PlannerChoice(weekdays, weekday) { weekday = it }
+                val visible = if (template) entries.filter { it.second.optJSONObject("lesson")?.optInt("weekday") == weekday }
+                    else entries
+                if (template && visible.isEmpty()) Text("На этот день уроков пока нет")
+                visible.forEach { (id, entry) ->
                     val lesson = entry.optJSONObject("lesson")
                     val item = entry.optJSONObject("item")
                     val label = lesson?.value("title") ?: item?.value("label").orEmpty()
                     val subtitle = if (lesson != null) {
-                        "${weekdays[lesson.getInt("weekday")]} · ${lesson.value("time").take(5)}–${lesson.value("end").take(5)}"
+                        "${lesson.value("time").take(5)}–${lesson.value("end").take(5)}"
                     } else when (val scope = item?.optJSONObject("scope")) {
                         null -> ""
                         else -> when (scope.value("scope")) {
@@ -231,6 +235,9 @@ private fun BackpackDialog(
                 Text("Рюкзак", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 OutlinedButton(onClick = manage, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Text("Вещи")
+                }
+                TextButton(onClick = close, contentPadding = PaddingValues(4.dp)) {
+                    Text("×", style = MaterialTheme.typography.titleLarge)
                 }
             }
         },
@@ -331,6 +338,7 @@ private fun PlannerEditor(
     id: String,
     entry: JSONObject?,
     nextDate: String,
+    weekday: Int,
     close: () -> Unit,
 ) {
     val lesson = entry?.optJSONObject("lesson")
@@ -338,14 +346,21 @@ private fun PlannerEditor(
     val scope = item?.optJSONObject("scope")
     var label by rememberSaveable(id) { mutableStateOf(lesson?.value("title") ?: item?.value("label").orEmpty()) }
     var choice by rememberSaveable(id) {
-        mutableIntStateOf(if (weekly) lesson?.optInt("weekday") ?: 0 else when (scope?.value("scope")) {
+        mutableIntStateOf(if (weekly) lesson?.optInt("weekday") ?: weekday else when (scope?.value("scope")) {
             "subject" -> 1
             "date" -> 2
             else -> 0
         })
     }
-    var start by rememberSaveable(id) { mutableStateOf(lesson?.value("time")?.take(5) ?: "08:00") }
-    var end by rememberSaveable(id) { mutableStateOf(lesson?.value("end")?.take(5) ?: "08:40") }
+    val defaultSlot = remember(id, weekday) {
+        val view = store.view
+        val plan = view?.optJSONObject("document")?.optJSONObject("planner")
+        val last = plan?.keys()?.asSequence()?.mapNotNull { plan.optJSONObject(it)?.optJSONObject("lesson") }
+            ?.filter { it.optInt("weekday") == weekday }?.maxOfOrNull { it.value("end") }
+        view?.list("bells")?.firstOrNull { last == null || it.value("time") >= last }
+    }
+    var start by rememberSaveable(id) { mutableStateOf(lesson?.value("time")?.take(5) ?: defaultSlot?.value("time")?.take(5) ?: "08:00") }
+    var end by rememberSaveable(id) { mutableStateOf(lesson?.value("end")?.take(5) ?: defaultSlot?.value("end")?.take(5) ?: "08:40") }
     var room by rememberSaveable(id) { mutableStateOf(lesson?.value("room").orEmpty()) }
     var subject by rememberSaveable(id) { mutableStateOf(scope?.takeIf { it.value("scope") == "subject" }?.value("value").orEmpty()) }
     var date by rememberSaveable(id) {
@@ -383,7 +398,7 @@ private fun PlannerEditor(
                 onClick = {
                     val record = if (weekly) {
                         obj("kind" to "weekly", "lesson" to obj("weekday" to choice, "title" to label.trim(),
-                            "time" to from?.toString(), "end" to until?.toString(), "room" to room.trim()))
+                            "time" to from?.format(java.time.format.DateTimeFormatter.ISO_LOCAL_TIME), "end" to until?.format(java.time.format.DateTimeFormatter.ISO_LOCAL_TIME), "room" to room.trim()))
                     } else {
                         val rule = when (choice) {
                             1 -> obj("scope" to "subject", "value" to subject.trim())
@@ -392,7 +407,7 @@ private fun PlannerEditor(
                         }
                         obj("kind" to "pack", "item" to obj("label" to label.trim(), "scope" to rule))
                     }
-                    store.edit(obj("op" to "save_plan", "id" to id.ifBlank { null }, "entry" to record), close)
+                    store.edit(obj("op" to "save_plan", "id" to id.ifBlank { null }, "entry" to record), saved = close)
                 }) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onClick = close) { Text("Отмена") } },
